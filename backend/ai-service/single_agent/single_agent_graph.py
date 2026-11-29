@@ -53,6 +53,7 @@ from tools.order_tools import (
     calculate_final_price,
     create_order,
     cancel_order,
+    search_order,
 )
 
 # PROMOTION-SERVICE
@@ -167,6 +168,7 @@ tools = [
     create_order,
     calculate_final_price,
     cancel_order,
+    search_order,
 
     # PROMOTION-SERVICE
     get_all_coupons,

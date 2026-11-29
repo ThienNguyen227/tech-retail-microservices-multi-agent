@@ -553,3 +553,325 @@ async def cancel_order(
             "Không thể kết nối đến Order Service. "
             "Chưa xác định được kết quả hủy đơn hàng."
         )
+
+# ============================================================
+# SEARCH ORDER
+# ============================================================
+
+async def search_order(
+    order_ids: list[int] | None = None,
+    order_codes: list[str] | None = None,
+    order_user_ids: list[int] | None = None,
+    order_recipient_phones: list[str] | None = None,
+    limit: int = 10,
+    access_token: str | None = None,
+):
+    # ========================================================
+    # 1. VALIDATE SERVICE CONFIGURATION
+    # ========================================================
+
+    if not ORDER_SERVICE_URL:
+        return _error_response(
+            "Order Service chưa được cấu hình địa chỉ kết nối."
+        )
+
+    # ========================================================
+    # 2. VALIDATE ACCESS TOKEN
+    # ========================================================
+
+    if (
+        not isinstance(access_token, str)
+        or not access_token.strip()
+    ):
+        return _error_response(
+            "Không tìm thấy Access Token hợp lệ.",
+            status_code=401,
+        )
+
+    token = access_token.strip()
+
+    if token.lower().startswith("bearer "):
+        token = token[7:].strip()
+
+    if not token:
+        return _error_response(
+            "Access Token không hợp lệ.",
+            status_code=401,
+        )
+
+    # ========================================================
+    # 3. VALIDATE LIMIT
+    # ========================================================
+
+    if (
+        isinstance(limit, bool)
+        or not isinstance(limit, int)
+        or limit < 1
+        or limit > 10
+    ):
+        return _error_response(
+            "Limit phải là số nguyên từ 1 đến 10.",
+            status_code=400,
+        )
+
+    # ========================================================
+    # 4. NORMALIZE SEARCH PARAMETERS
+    # ========================================================
+
+    search_fields = {
+        "orderId": order_ids,
+        "orderCode": order_codes,
+        "orderUserId": order_user_ids,
+        "orderRecipientPhone": order_recipient_phones,
+    }
+
+    integer_fields = {
+        "orderId",
+        "orderUserId",
+    }
+
+    max_lengths = {
+        "orderCode": 256,
+        "orderRecipientPhone": 32,
+    }
+
+    normalized_fields: dict[str, list[str]] = {}
+
+    for field_name, values in search_fields.items():
+
+        if values is None:
+            continue
+
+        if not isinstance(values, list):
+            return _error_response(
+                f"{field_name} phải là một danh sách.",
+                status_code=400,
+            )
+
+        normalized_values = []
+
+        for value in values:
+
+            # VALIDATE INTEGER FIELDS
+            if field_name in integer_fields:
+
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, int)
+                    or value < 1
+                    or value > 2147483647
+                ):
+                    return _error_response(
+                        f"{field_name} phải là số nguyên dương hợp lệ.",
+                        status_code=400,
+                    )
+
+                normalized_values.append(str(value))
+
+            # VALIDATE STRING FIELDS
+            else:
+
+                if (
+                    not isinstance(value, str)
+                    or not value.strip()
+                ):
+                    return _error_response(
+                        f"{field_name} phải là chuỗi không rỗng.",
+                        status_code=400,
+                    )
+
+                value = value.strip()
+
+                if len(value) > max_lengths[field_name]:
+                    return _error_response(
+                        f"{field_name} vượt quá độ dài cho phép.",
+                        status_code=400,
+                    )
+
+                normalized_values.append(value)
+
+        # Loại bỏ giá trị trùng lặp
+        normalized_values = list(
+            dict.fromkeys(normalized_values)
+        )
+
+        if normalized_values:
+            normalized_fields[field_name] = normalized_values
+
+    # ========================================================
+    # 5. VALIDATE TOTAL SEARCH VALUES
+    # ========================================================
+
+    total_search_values = sum(
+        len(values)
+        for values in normalized_fields.values()
+    )
+
+    if total_search_values > 100:
+        return _error_response(
+            "Tối đa 100 giá trị tìm kiếm mỗi lần.",
+            status_code=400,
+        )
+
+    # ========================================================
+    # 6. BUILD REQUEST
+    # ========================================================
+
+    url = (
+        f"{ORDER_SERVICE_URL.rstrip('/')}"
+        "/api/v1/ai/order-service/search"
+    )
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+    }
+
+    params: list[tuple[str, str]] = []
+
+    for field_name, values in normalized_fields.items():
+
+        for value in values:
+
+            params.append(
+                (field_name, value)
+            )
+
+    params.append(
+        ("limit", str(limit))
+    )
+
+    # ========================================================
+    # 7. CALL ORDER SERVICE
+    # ========================================================
+
+    try:
+
+        async with httpx.AsyncClient(timeout=30.0) as client:
+
+            response = await client.get(
+                url,
+                params=params,
+                headers=headers,
+            )
+
+        # ====================================================
+        # 8. PARSE RESPONSE
+        # ====================================================
+
+        try:
+            data = response.json()
+
+        except ValueError:
+            return _error_response(
+                "Order Service trả về dữ liệu không hợp lệ.",
+                status_code=response.status_code,
+            )
+
+        # ====================================================
+        # 9. HANDLE HTTP ERROR
+        # ====================================================
+
+        if response.is_error:
+
+            if response.status_code == 401:
+
+                message = (
+                    "Phiên đăng nhập không hợp lệ "
+                    "hoặc đã hết hạn."
+                )
+
+            elif response.status_code == 403:
+
+                message = (
+                    "Bạn không có quyền truy vấn "
+                    "thông tin đơn hàng."
+                )
+
+            elif response.status_code == 400:
+
+                message = "Tham số tìm kiếm không hợp lệ."
+
+            else:
+
+                message = "Không thể truy vấn đơn hàng."
+
+            return _error_response(
+                message,
+                status_code=response.status_code,
+                detail=data,
+            )
+
+        # ====================================================
+        # 10. VALIDATE RESPONSE
+        # ====================================================
+
+        if not isinstance(data, dict):
+            return _error_response(
+                "Dữ liệu phản hồi từ Order Service không hợp lệ."
+            )
+
+        orders = data.get("data")
+        total = data.get("total")
+        returned = data.get("returned")
+        response_limit = data.get("limit")
+
+        if not isinstance(orders, list):
+            return _error_response(
+                "Danh sách đơn hàng trả về không hợp lệ."
+            )
+
+        if (
+            type(total) is not int
+            or total < 0
+            or type(returned) is not int
+            or returned != len(orders)
+            or total < returned
+            or type(response_limit) is not int
+            or response_limit != limit
+            or returned > limit
+        ):
+            return _error_response(
+                "Thông tin số lượng đơn hàng trả về không hợp lệ."
+            )
+
+        # ====================================================
+        # 11. BUILD MESSAGE
+        # ====================================================
+
+        if not orders:
+
+            message = (
+                "Không tìm thấy đơn hàng phù hợp "
+                "trong phạm vi được cấp quyền."
+            )
+
+        else:
+
+            message = (
+                f"Tìm thấy {total} đơn hàng phù hợp. "
+                f"Trả về {returned} đơn hàng gần nhất."
+            )
+
+        # ====================================================
+        # 12. RETURN RESULT
+        # ====================================================
+
+        return {
+            "success": True,
+            "found": len(orders) > 0,
+            "data": data,
+            "message": message,
+        }
+
+    except httpx.TimeoutException:
+
+        return _error_response(
+            "Order Service phản hồi quá thời gian."
+        )
+
+    except httpx.RequestError:
+
+        return _error_response(
+            "Không thể kết nối đến Order Service."
+        )

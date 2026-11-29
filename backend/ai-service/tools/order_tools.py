@@ -8,6 +8,7 @@ from services.order_service import (
     create_order as create_order_api,
     calculate_final_price as calculate_final_price_api,
     cancel_order as cancel_order_api,
+    search_order as search_order_api,
 )
 
 # ============================================================
@@ -601,5 +602,135 @@ async def cancel_order(
 
     return await cancel_order_api(
         order_id=order_id,
+        access_token=access_token.strip(),
+    )
+
+# ============================================================
+# SEARCH ORDER TOOL
+# ============================================================
+
+@tool
+async def search_order(
+    runtime: ToolRuntime,
+    order_ids: list[int] | None = None,
+    order_codes: list[str] | None = None,
+    order_user_ids: list[int] | None = None,
+    order_recipient_phones: list[str] | None = None,
+    limit: int = 10,
+):
+    """
+    TOOL: search_order
+
+    Tra cứu lịch sử, chi tiết, trạng thái xử lý và thanh toán đơn hàng.
+    Sử dụng để xác định order_id trước khi gọi cancel_order.
+
+    1. THAM SỐ
+
+    - order_ids: Danh sách ID đơn hàng (số nguyên dương).
+    - order_codes: Danh sách mã đơn hàng.
+    - order_user_ids: Danh sách User ID (số nguyên dương).
+    - order_recipient_phones: Danh sách số điện thoại người nhận (chuỗi).
+    - limit: Số đơn hàng trả về, từ 1 đến 10, mặc định 10.
+
+    Các tham số đều không bắt buộc.
+    Tối đa 100 định danh tìm kiếm, kết hợp bằng OR.
+    Kết quả được sắp xếp từ mới nhất đến cũ nhất.
+
+    2. PHÂN QUYỀN
+
+    - CUSTOMER: Chỉ tra cứu đơn hàng của bản thân,
+    được phép không truyền định danh tìm kiếm.
+    - ADMIN, MANAGER, EMPLOYEE: Được tra cứu đơn hàng
+    của mọi khách hàng, bắt buộc có ít nhất một định danh.
+    - Nếu có CUSTOMER cùng Role khác, vẫn giới hạn quyền CUSTOMER.
+    - Order Service chịu trách nhiệm xác thực và phân quyền.
+    - Không tự suy đoán Role hoặc vượt qua giới hạn quyền.
+
+    3. QUY TẮC
+
+    - Không tự tạo ID, mã đơn hàng, User ID hoặc số điện thoại.
+    - Phân biệt order_id và order_code.
+    - Giữ nguyên số 0 ở đầu số điện thoại.
+    - Không truyền Access Token hoặc Role từ LLM.
+    - Tool chỉ đọc dữ liệu, không cần xác nhận.
+    - Chỉ sử dụng dữ liệu thực tế từ kết quả trả về.
+    - Không hiển thị thông tin cá nhân không cần thiết.
+
+    4. KẾT QUẢ
+
+    - success: Trạng thái truy vấn.
+    - found: Có tìm thấy đơn hàng hay không.
+    - data.total: Tổng số đơn hàng phù hợp.
+    - data.limit: Giới hạn số lượng trả về.
+    - data.returned: Số đơn hàng thực tế trả về.
+    - data.data: Danh sách chi tiết đơn hàng.
+    - message: Thông báo kết quả.
+
+    5. XỬ LÝ LỖI
+
+    - 400: Kiểm tra lại tham số tìm kiếm.
+    - 401: Yêu cầu khôi phục phiên đăng nhập.
+    - 403: Thông báo không có quyền, không yêu cầu đăng nhập lại.
+    - success = true, found = false: Không tìm thấy đơn hàng
+    trong phạm vi được cấp quyền.
+    - Timeout hoặc lỗi kết nối: Thông báo chưa thể truy vấn.
+    - Không suy đoán kết quả hoặc tìm cách vượt quyền.
+    """
+
+    # ========================================================
+    # 1. GET RUNTIME CONTEXT
+    # ========================================================
+
+    context = runtime.context or {}
+
+    user_id = context.get("user_id")
+    access_token = context.get("access_token")
+
+    # ========================================================
+    # 2. VALIDATE AUTHENTICATED USER
+    # ========================================================
+
+    if (
+        not isinstance(user_id, str)
+        or not user_id.strip()
+    ):
+        return {
+            "success": False,
+            "found": False,
+            "data": None,
+            "status_code": 401,
+            "message": (
+                "Không xác định được tài khoản người dùng."
+            ),
+        }
+
+    # ========================================================
+    # 3. VALIDATE ACCESS TOKEN
+    # ========================================================
+
+    if (
+        not isinstance(access_token, str)
+        or not access_token.strip()
+    ):
+        return {
+            "success": False,
+            "found": False,
+            "data": None,
+            "status_code": 401,
+            "message": (
+                "Không tìm thấy Access Token hợp lệ."
+            ),
+        }
+
+    # ========================================================
+    # 4. CALL ORDER SERVICE
+    # ========================================================
+
+    return await search_order_api(
+        order_ids=order_ids,
+        order_codes=order_codes,
+        order_user_ids=order_user_ids,
+        order_recipient_phones=order_recipient_phones,
+        limit=limit,
         access_token=access_token.strip(),
     )
