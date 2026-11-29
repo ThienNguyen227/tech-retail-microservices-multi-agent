@@ -3,7 +3,8 @@ import {
   Injectable,
   InternalServerErrorException,
   NotFoundException,
-  ConflictException
+  ConflictException,
+  ForbiddenException
 } from '@nestjs/common';
 
 import { PrismaService } from '../../prisma/prisma.service';
@@ -20,7 +21,9 @@ export class CreatePaymentService {
   // ============================================================
   // CREATE PAYMENT
   // ============================================================
-  async createPayment(createPaymentDto: CreatePaymentDto) {
+
+  private readonly orderServiceUrl = process.env.ORDER_SERVICE_URL || 'http://localhost:3007';
+  async createPayment(userId: string, createPaymentDto: CreatePaymentDto) {
     const { order_id, payment_method_id } = createPaymentDto;
 
     // ============================================================
@@ -30,7 +33,14 @@ export class CreatePaymentService {
     let order;
 
     try {
-      const response = await axios.get(`http://localhost:3007/api/v1/order/payment?orderId=${order_id}`);
+      const response = await axios.get(
+        `${this.orderServiceUrl}/api/v1/order/payment`,
+        {
+          params: {
+            orderId: order_id,
+          },
+        },
+      );
       order = response.data;
     } catch (error) {
       console.error('GET ORDER ERROR:', error);
@@ -46,9 +56,15 @@ export class CreatePaymentService {
     // 2. Lấy dữ liệu từ Order
     // ============================================================
 
+    if (String(order.order_user_id) !== String(userId)) {
+      throw new ForbiddenException(
+        'Bạn không có quyền thanh toán đơn hàng này',
+      );
+    }
+
     const orderId = order.order_id;
     const orderCode = order.order_code;
-    const userId = order.order_user_id;
+    const orderUserId  = order.order_user_id;
     const amount = Number(order.order_total_amount);
 
     // ============================================================
@@ -138,7 +154,7 @@ export class CreatePaymentService {
               data: {
                 payment_order_id: orderId,
                 payment_order_code: orderCode,
-                payment_user_id: userId,
+                payment_user_id: orderUserId,
                 payment_amount: amount,
                 payment_currency: 'VND',
                 payment_method_id: payment_method_id,
@@ -153,6 +169,8 @@ export class CreatePaymentService {
 
           const transactionCode = this.generateTransactionCode();
 
+          const expiredAt = ['MOMO', 'VNPAY'].includes(paymentMethod.payment_method_code) ? new Date(Date.now() + 15 * 60 * 1000) : null;
+
           const transaction = await tx.paymentTransaction.create({
             data: {
               payment_id: payment.payment_id,
@@ -160,6 +178,8 @@ export class CreatePaymentService {
               payment_transaction_transaction_code: transactionCode,
 
               payment_transaction_status_id: pendingStatus.payment_transaction_status_id,
+
+              payment_transaction_expired_at: expiredAt,
             },
           });
 
@@ -251,6 +271,74 @@ export class CreatePaymentService {
           // MoMo thất bại → PENDING → FAILED
           // ============================================================
 
+          const failedStatus =
+            await this.prisma.paymentTransactionStatus.findUnique({
+              where: {
+                payment_transaction_status_code: 'FAILED',
+              },
+            });
+
+          if (!failedStatus) {
+            throw new InternalServerErrorException(
+              'Không tìm thấy trạng thái FAILED',
+            );
+          }
+
+          await this.prisma.paymentTransaction.update({
+            where: {
+              payment_transaction_id:
+                transaction.payment_transaction_id,
+            },
+
+            data: {
+              payment_transaction_status_id:
+                failedStatus.payment_transaction_status_id,
+            },
+          });
+
+          throw error;
+        }
+      }
+
+      // ============================================================
+      // 9. VNPAY
+      // ============================================================
+
+      if (paymentMethod.payment_method_code === 'VNPAY') {
+        try {
+          const payUrl = this.createVnpayPayment({
+            payment,
+            transactionCode,
+            amount,
+            expiredAt: transaction.payment_transaction_expired_at!,
+          });
+
+          return {
+            payment: {
+              payment_id: payment.payment_id,
+              order_id: payment.payment_order_id,
+              order_code: payment.payment_order_code,
+              amount: payment.payment_amount,
+              currency: payment.payment_currency,
+              method: paymentMethod.payment_method_code,
+              status: 'UNPAID',
+            },
+
+            transaction: {
+              transaction_id:
+                transaction.payment_transaction_id,
+
+              transaction_code:
+                transaction.payment_transaction_transaction_code,
+
+              status: 'PENDING',
+            },
+
+            payUrl,
+
+            message: 'Tạo thanh toán VNPAY thành công',
+          };
+        } catch (error) {
           const failedStatus =
             await this.prisma.paymentTransactionStatus.findUnique({
               where: {
@@ -418,6 +506,146 @@ export class CreatePaymentService {
         'Không thể tạo thanh toán MoMo',
       );
     }
+  }
+
+  // ============================================================
+  // CREATE VNPAY PAYMENT
+  // ============================================================
+
+  // ============================================================
+  // CREATE VNPAY PAYMENT
+  // ============================================================
+
+  private createVnpayPayment(data: {
+    payment: { payment_order_code: string };
+    transactionCode: string;
+    amount: number;
+    expiredAt: Date;
+  }): string {
+    const { payment, transactionCode, amount, expiredAt } = data;
+
+    // ============================================================
+    // 1. VNPAY CONFIGURATION
+    // ============================================================
+
+    const tmnCode = process.env.VNP_TMNCODE?.trim();
+    const hashSecret = process.env.VNP_HASHSECRET?.trim();
+    const vnpUrl = process.env.VNP_URL?.trim();
+    const returnUrl = process.env.VNP_RETURN_URL?.trim();
+
+    if (!tmnCode || !hashSecret || !vnpUrl || !returnUrl) {
+      throw new InternalServerErrorException(
+        'Thiếu cấu hình VNPAY',
+      );
+    }
+
+    // ============================================================
+    // 2. VALIDATE AMOUNT
+    // ============================================================
+
+    if (
+      !Number.isSafeInteger(amount) ||
+      amount <= 0 ||
+      !Number.isSafeInteger(amount * 100)
+    ) {
+      throw new BadRequestException(
+        'Số tiền thanh toán không hợp lệ',
+      );
+    }
+
+    // ============================================================
+    // 3. VALIDATE EXPIRATION
+    // ============================================================
+
+    const now = new Date();
+
+    if (
+      !(expiredAt instanceof Date) ||
+      !Number.isFinite(expiredAt.getTime()) ||
+      expiredAt.getTime() <= now.getTime()
+    ) {
+      throw new BadRequestException(
+        'Thời hạn thanh toán không hợp lệ hoặc đã hết hạn',
+      );
+    }
+
+    // ============================================================
+    // 4. IP ADDRESS
+    // ============================================================
+
+    const ipAddress = '127.0.0.1';
+
+    // ============================================================
+    // 5. FORMAT DATE (GMT+7)
+    // ============================================================
+
+    const formatDate = (date: Date): string =>
+      new Date(date.getTime() + 7 * 60 * 60 * 1000)
+        .toISOString()
+        .slice(0, 19)
+        .replace(/[-T:]/g, '');
+
+    // ============================================================
+    // 6. VNPAY PARAMETERS
+    // ============================================================
+
+    const vnpParams: Record<string, string> = {
+      vnp_Version: '2.1.0',
+
+      vnp_Command: 'pay',
+
+      vnp_TmnCode: tmnCode,
+
+      vnp_Amount: String(amount * 100),
+
+      vnp_CurrCode: 'VND',
+
+      vnp_TxnRef: transactionCode,
+
+      vnp_OrderInfo:
+        `Thanh toan don hang ${payment.payment_order_code}`,
+
+      vnp_OrderType: 'other',
+
+      vnp_Locale: 'vn',
+
+      vnp_ReturnUrl: returnUrl,
+
+      vnp_IpAddr: ipAddress,
+
+      vnp_CreateDate: formatDate(now),
+
+      vnp_ExpireDate: formatDate(expiredAt),
+    };
+
+    // ============================================================
+    // 7. SORT AND ENCODE PARAMETERS
+    // ============================================================
+
+    const encode = (value: string): string =>
+      encodeURIComponent(value).replace(/%20/g, '+');
+
+    const signData = Object.keys(vnpParams)
+      .sort()
+      .map((key) =>
+        `${encode(key)}=${encode(vnpParams[key])}`,
+      )
+      .join('&');
+
+    // ============================================================
+    // 8. GENERATE SIGNATURE
+    // ============================================================
+
+    const secureHash = crypto
+      .createHmac('sha512', hashSecret)
+      .update(signData, 'utf8')
+      .digest('hex');
+
+    // ============================================================
+    // 9. GENERATE PAYMENT URL
+    // ============================================================
+
+    return `${vnpUrl}?${signData}&vnp_SecureHash=${secureHash}`;
   }
 }
 

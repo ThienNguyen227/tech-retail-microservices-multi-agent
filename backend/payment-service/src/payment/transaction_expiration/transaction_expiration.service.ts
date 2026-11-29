@@ -1,57 +1,93 @@
-import { Injectable } from '@nestjs/common';
-import { Cron } from '@nestjs/schedule';
+import { Injectable, Logger } from '@nestjs/common';
+import { Cron, CronExpression } from '@nestjs/schedule';
+
 import { PrismaService } from '../../prisma/prisma.service';
 
 @Injectable()
 export class TransactionExpirationService {
   constructor(private readonly prisma: PrismaService) {}
 
-  // @Cron('0 */2 * * * *')
-  // async expirePendingTransactions() {
-  //   console.log('CRON RUN:', new Date().toISOString());
+  private readonly logger = new Logger(
+    TransactionExpirationService.name,
+  );
 
-  //   const expireBefore = new Date(Date.now() - 2 * 60 * 1000);
+  // ============================================================
+  // EXPIRE PAYMENT TRANSACTIONS
+  // Chạy mỗi 1 phút
+  // ============================================================
 
-  //   console.log('Expire before:', expireBefore.toISOString());
+  @Cron(CronExpression.EVERY_MINUTE)
+  async expireTransactions() {
+    try {
+      const now = new Date();
 
-  //   const pendingStatus =
-  //     await this.prisma.paymentTransactionStatus.findUnique({
-  //       where: {
-  //         payment_transaction_status_code: 'PENDING',
-  //       },
-  //     });
+      // ========================================================
+      // 1. Lấy Transaction Status = PENDING
+      // ========================================================
 
-  //   const expiredStatus =
-  //     await this.prisma.paymentTransactionStatus.findUnique({
-  //       where: {
-  //         payment_transaction_status_code: 'EXPIRED',
-  //       },
-  //     });
+      const pendingStatus =
+        await this.prisma.paymentTransactionStatus.findUnique({
+          where: {
+            payment_transaction_status_code: 'PENDING',
+          },
+        });
 
-  //   console.log('PENDING ID:', pendingStatus?.payment_transaction_status_id);
-  //   console.log('EXPIRED ID:', expiredStatus?.payment_transaction_status_id);
+      // ========================================================
+      // 2. Lấy Transaction Status = EXPIRED
+      // ========================================================
 
-  //   if (!pendingStatus || !expiredStatus) {
-  //     console.log('Không tìm thấy status');
-  //     return;
-  //   }
+      const expiredStatus =
+        await this.prisma.paymentTransactionStatus.findUnique({
+          where: {
+            payment_transaction_status_code: 'EXPIRED',
+          },
+        });
 
-  //   const result = await this.prisma.paymentTransaction.updateMany({
-  //     where: {
-  //       payment_transaction_status_id:
-  //         pendingStatus.payment_transaction_status_id,
+      if (!pendingStatus || !expiredStatus) {
+        this.logger.error(
+          'Không tìm thấy trạng thái PENDING hoặc EXPIRED',
+        );
 
-  //       payment_transaction_created_at: {
-  //         lt: expireBefore,
-  //       },
-  //     },
+        return;
+      }
 
-  //     data: {
-  //       payment_transaction_status_id:
-  //         expiredStatus.payment_transaction_status_id,
-  //     },
-  //   });
+      // ========================================================
+      // 3. Cập nhật các giao dịch đã hết hạn
+      // ========================================================
 
-  //   console.log(`EXPIRED: ${result.count} transaction(s)`);
-  // }
+      const result =
+        await this.prisma.paymentTransaction.updateMany({
+          where: {
+            payment_transaction_status_id:
+              pendingStatus.payment_transaction_status_id,
+
+            payment_transaction_expired_at: {
+              not: null,
+              lte: now,
+            },
+          },
+
+          data: {
+            payment_transaction_status_id:
+              expiredStatus.payment_transaction_status_id,
+          },
+        });
+
+      // ========================================================
+      // 4. Log kết quả
+      // ========================================================
+
+      if (result.count > 0) {
+        this.logger.log(
+          `Đã cập nhật ${result.count} giao dịch từ PENDING sang EXPIRED`,
+        );
+      }
+
+    } catch (error) {
+      this.logger.error(
+        'Lỗi khi xử lý giao dịch hết hạn',
+        error instanceof Error ? error.stack : String(error),
+      );
+    }
+  }
 }

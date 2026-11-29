@@ -55,6 +55,7 @@ model PaymentTransaction {
   payment_transaction_gateway_response       Json?
   payment_transaction_created_at             DateTime @default(now())
   payment_transaction_updated_at             DateTime @updatedAt
+  payment_transaction_expired_at             DateTime?
 
   // FK
   payment_id                                 Int
