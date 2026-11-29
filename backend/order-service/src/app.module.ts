@@ -18,6 +18,7 @@ import { OrderProcessingStatusModule } from './admin_session/order_processing_st
 
 // AI-SESSION
 import { CalculateFinalPriceModule } from './ai_session/calculate_final_price/calculate_final_price.module';
+import { SearchOrderModule } from './ai_session/search_order/search_order.module';
 
 @Module({
   imports: [
@@ -41,11 +42,13 @@ import { CalculateFinalPriceModule } from './ai_session/calculate_final_price/ca
     CancelOrderModule,
 
 
-    // ADMIN-SESSIO
+    // ADMIN-SESSION
     OrderListModule,
     OrderProcessingStatusModule,
 
+    // AI-SESSION
     CalculateFinalPriceModule,
+    SearchOrderModule
 
   ],
 
