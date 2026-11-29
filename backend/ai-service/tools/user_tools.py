@@ -2,6 +2,7 @@ from langchain.tools import tool, ToolRuntime
 
 from services.user_service import (
     search_user as search_user_api,
+    update_account_information as update_account_information_api,
 )
 
 # ============================================================
@@ -91,5 +92,67 @@ async def search_user(
     return await search_user_api(
         phones=phones,
         emails=emails,
+        access_token=access_token.strip(),
+    )
+
+
+# ============================================================
+# UPDATE ACCOUNT INFORMATION TOOL
+# ============================================================
+
+@tool
+async def update_account_information(
+    runtime: ToolRuntime,
+    user_name: str | None = None,
+    user_phone: str | None = None,
+):
+    """
+    Cập nhật tên hoặc số điện thoại của tài khoản đang đăng nhập.
+
+    THAM SỐ:
+    - user_name: Tên tài khoản, 1-50 ký tự.
+    - user_phone: Số điện thoại, 10-11 chữ số, giữ nguyên số 0 đầu.
+    - Cần ít nhất một trường; không hỗ trợ đổi email.
+
+    QUY TẮC:
+    - Chỉ cập nhật bản thân qua JWT; không truyền User ID hoặc token.
+    - Chỉ truyền trường người dùng muốn đổi, không tự suy đoán.
+    - Phải xác nhận thông tin mới trước khi gọi; thay đổi thì xác nhận lại.
+    - Chỉ báo thành công khi Tool xác nhận.
+
+    XỬ LÝ LỖI:
+    - 400/409: Thông báo theo message và detail.
+    - 401: Yêu cầu khôi phục phiên đăng nhập.
+    - 403: Trả nguyên văn message, kết thúc, không yêu cầu đăng nhập lại.
+    - Timeout/lỗi kết nối/kết quả chưa rõ: Kiểm tra bằng search_user({})
+      nếu được phép, không tự động cập nhật lại.
+    """
+
+    # 1. GET RUNTIME CONTEXT
+    context = runtime.context or {}
+    user_id = context.get("user_id")
+    access_token = context.get("access_token")
+
+    # 2. VALIDATE AUTHENTICATION
+    if not isinstance(user_id, str) or not user_id.strip():
+        return {
+            "success": False,
+            "data": None,
+            "status_code": 401,
+            "message": "Không xác định được tài khoản người dùng.",
+        }
+
+    if not isinstance(access_token, str) or not access_token.strip():
+        return {
+            "success": False,
+            "data": None,
+            "status_code": 401,
+            "message": "Không tìm thấy Access Token hợp lệ.",
+        }
+
+    # 3. CALL USER SERVICE
+    return await update_account_information_api(
+        user_name=user_name,
+        user_phone=user_phone,
         access_token=access_token.strip(),
     )

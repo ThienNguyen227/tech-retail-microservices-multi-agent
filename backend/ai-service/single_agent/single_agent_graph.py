@@ -27,11 +27,18 @@ from .single_agent_prompt import SINGLE_AGENT_PROMPT
 # ============================================================
 
 # USER-SERVICE
-from tools.user_tools import search_user
+from tools.user_tools import (
+    search_user,
+    update_account_information,
+)
 
 # CUSTOMER-SERVICE
 from tools.customer_tools import (
     search_customer,
+    update_customer_information,
+    create_customer_address,
+    update_customer_address,
+    delete_customer_address,
 )
 
 # PRODUCT-SERVICE
@@ -149,13 +156,18 @@ tokenizer = AutoTokenizer.from_pretrained(
 # ============================================================
 
 tools = [
-    # USER-SERVICE
+    # 1. USER-SERVICE
     search_user,
+    update_account_information,
 
-    # CUSTOMER-SERVICE
+    # 2. CUSTOMER-SERVICE
     search_customer,
+    update_customer_information,
+    create_customer_address,
+    update_customer_address,
+    delete_customer_address,
 
-    # PRODUCT-SERVICE
+    # 3. PRODUCT-SERVICE
     get_phone_detail,
     get_laptop_detail,
     get_tablet_detail,
@@ -164,19 +176,19 @@ tools = [
     compare_tablets,
     search_products,
 
-    # BRANCH-SERVICE
+    # 5. BRANCH-SERVICE
     get_branch_address,
 
-    # ORDER-SERVICE
+    # 6. ORDER-SERVICE
     create_order,
     calculate_final_price,
     cancel_order,
     search_order,
 
-    # PROMOTION-SERVICE
+    # 8.PROMOTION-SERVICE
     get_all_coupons,
 
-    # WARRANTY-SERVICE
+    # 10. WARRANTY-SERVICE
     search_warranty,
 ]
 
