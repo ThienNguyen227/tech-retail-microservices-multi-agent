@@ -16,35 +16,47 @@ async def search_customer(
     customer_codes: list[str] | None = None,
 ):
     """
+    TOOL: search_customer
+
     Tra cứu hồ sơ và địa chỉ của một hoặc nhiều khách hàng.
 
     THAM SỐ:
     - user_ids: Danh sách User ID.
     - customer_codes: Danh sách mã khách hàng.
-    - Gộp toàn bộ định danh trong một lần gọi, tối đa 100.
+    - Tối đa 100 định danh trong một lần gọi.
+
+    TRA CỨU CÁ NHÂN:
+    - Khi hỏi hồ sơ hoặc địa chỉ của bản thân, gọi ngay search_customer({}).
+    - Backend tự xác định tài khoản từ JWT.
+    - Không hỏi hoặc tự suy đoán User ID, mã khách hàng của người dùng.
+    - Chỉ truyền định danh do người dùng cung cấp hoặc Tool xác minh.
 
     PHÂN QUYỀN:
-    - Role 1: Chỉ tra cứu chính mình.
-    - Role 2,3,4: Tra cứu mọi khách hàng theo định danh.
-    - Có Role 1 cùng Role khác: Chỉ tra cứu chính mình.
+    - CUSTOMER: Chỉ tra cứu bản thân.
+    - ADMIN, MANAGER, EMPLOYEE: Tra cứu mọi khách hàng theo định danh.
+    - Có CUSTOMER cùng Role khác: Ưu tiên giới hạn CUSTOMER.
     - Role khác: Không có quyền.
-    - Backend xác thực JWT và phân quyền.
-
-    QUY TẮC:
-    - CUSTOMER hỏi hồ sơ hoặc địa chỉ cá nhân:
-      Gọi Tool không tham số.
-    - Dùng Tool này khi cần lấy địa chỉ để đặt hàng.
-    - Không tự tạo user_id hoặc customer_code.
-    - Không gọi riêng từng khách hàng.
+    - Backend xác thực và phân quyền; chỉ hỏi định danh khi Backend yêu cầu.
 
     KẾT QUẢ:
     - data: Danh sách hồ sơ khách hàng.
-    - data[i].addresses: Địa chỉ của khách hàng tương ứng.
+    - data[i].addresses: Danh sách địa chỉ tương ứng.
     - Phân biệt địa chỉ mặc định.
     - addresses=[]: Chưa đăng ký địa chỉ.
-    - found=false: Không tìm thấy trong phạm vi được phép.
-    - Chỉ trình bày dữ liệu liên quan đến yêu cầu.
-    - HTTP 401/403: Tuân thủ quy tắc xử lý lỗi chung.
+    - success=true, found=false: Không tìm thấy khách hàng phù hợp.
+
+    XỬ LÝ LỖI:
+    - 400: Kiểm tra tham số theo message và detail.
+    - 401: Yêu cầu khôi phục phiên đăng nhập.
+    - 403: Thông báo không có quyền, không yêu cầu đăng nhập lại.
+    - Lỗi khác: Thông báo theo message.
+
+    QUY TẮC:
+    - Dùng Tool này để lấy địa chỉ khi đặt hàng.
+    - Không gọi riêng từng khách hàng.
+    - Không suy đoán dữ liệu hoặc vượt quyền.
+    - Chỉ trình bày thông tin liên quan đến yêu cầu.
+    - Tool chỉ đọc dữ liệu, không cần xác nhận.
     """
 
     # ========================================================

@@ -61,6 +61,9 @@ from tools.promotion_tools import (
     get_all_coupons,
 )
 
+# WARRANTY-SERVICE
+from tools.warranty_tools import search_warranty
+
 
 # ============================================================
 # 2. ENVIRONMENT
@@ -172,6 +175,9 @@ tools = [
 
     # PROMOTION-SERVICE
     get_all_coupons,
+
+    # WARRANTY-SERVICE
+    search_warranty,
 ]
 
 # Dùng cùng cách chuyển đổi schema với giao diện bind_tools.
