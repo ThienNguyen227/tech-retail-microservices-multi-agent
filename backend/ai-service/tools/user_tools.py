@@ -15,31 +15,37 @@ async def search_user(
     emails: list[str] | None = None,
 ):
     """
-    Tra cứu một hoặc nhiều tài khoản theo phone/email.
+    Tra cứu tài khoản theo phone/email hoặc tài khoản của bản thân.
 
     THAM SỐ:
     - phones: Danh sách số điện thoại.
     - emails: Danh sách email.
-    - Truyền tất cả giá trị trong một lần gọi, tối đa 100.
-    - CUSTOMER tra cứu chính mình: Không truyền tham số.
+    - Tối đa 100 định danh trong một lần gọi.
+
+    TRA CỨU CÁ NHÂN:
+    - Khi hỏi thông tin của bản thân, gọi ngay search_user({}).
+    - Backend tự xác định tài khoản từ JWT.
+    - Không hỏi hoặc tự suy đoán phone/email của người dùng.
+    - Chỉ truyền định danh do người dùng cung cấp hoặc Tool xác minh.
 
     PHÂN QUYỀN:
-    - Role 1: Chỉ tra cứu chính mình.
-    - Role 2: Tra cứu mọi tài khoản theo phones/emails.
-    - Có cả Role 1 và 2: Chỉ tra cứu chính mình.
+    - Role 1 (CUSTOMER): Chỉ tra cứu bản thân.
+    - Role 2 (ADMIN): Tra cứu mọi tài khoản theo phone/email.
+    - Có cả Role 1 và 2: Ưu tiên giới hạn CUSTOMER.
     - Role khác: Không có quyền.
-    - Backend xác thực JWT và phân quyền.
+    - Backend xác thực và phân quyền; chỉ hỏi định danh khi Backend yêu cầu.
 
-    KẾT QUẢ:
+    XỬ LÝ KẾT QUẢ:
     - success=true, found=true: Trả về dữ liệu thực tế.
-    - success=true, found=false: Không tìm thấy tài khoản.
-    - HTTP 401: Yêu cầu đăng nhập lại.
-    - HTTP 403: Trả lời nguyên văn message, kết thúc.
-      Không yêu cầu đăng nhập lại.
-    - Lỗi khác: Thông báo theo message.
+    - success=true, found=false: Không tìm thấy tài khoản phù hợp.
+    - 401: Yêu cầu khôi phục phiên đăng nhập.
+    - 403: Trả lời nguyên văn message, kết thúc, không yêu cầu đăng nhập lại.
+    - Lỗi khác: Thông báo theo message và detail.
 
-    Không gọi riêng từng phone/email, không suy đoán dữ liệu.
-    Không dùng để tra cứu hồ sơ hoặc địa chỉ khách hàng.
+    QUY TẮC:
+    - Không gọi riêng từng phone/email, không suy đoán hoặc vượt quyền.
+    - Không dùng để tra cứu hồ sơ hoặc địa chỉ khách hàng.
+    - Tool chỉ đọc dữ liệu, không cần xác nhận.
     """
 
     # ========================================================

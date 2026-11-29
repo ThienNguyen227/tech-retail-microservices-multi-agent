@@ -622,42 +622,34 @@ async def search_order(
     TOOL: search_order
 
     Tra cứu lịch sử, chi tiết, trạng thái xử lý và thanh toán đơn hàng.
-    Sử dụng để xác định order_id trước khi gọi cancel_order.
+    Xác định order_id trước khi gọi cancel_order.
 
-    1. THAM SỐ
-
+    THAM SỐ:
     - order_ids: Danh sách ID đơn hàng (số nguyên dương).
     - order_codes: Danh sách mã đơn hàng.
     - order_user_ids: Danh sách User ID (số nguyên dương).
-    - order_recipient_phones: Danh sách số điện thoại người nhận (chuỗi).
-    - limit: Số đơn hàng trả về, từ 1 đến 10, mặc định 10.
+    - order_recipient_phones: Danh sách số điện thoại người nhận.
+    - limit: Từ 1 đến 10, mặc định 10.
+    - Các tham số không bắt buộc, tối đa 100 định danh, kết hợp OR.
+    - Kết quả sắp xếp từ mới nhất đến cũ nhất.
 
-    Các tham số đều không bắt buộc.
-    Tối đa 100 định danh tìm kiếm, kết hợp bằng OR.
-    Kết quả được sắp xếp từ mới nhất đến cũ nhất.
+    TRA CỨU CÁ NHÂN:
+    - Khi hỏi đơn hàng của bản thân, gọi ngay search_order({})
+    nếu không có định danh cụ thể.
+    - Backend tự xác định tài khoản từ JWT.
+    - Không hỏi hoặc tự suy đoán User ID của người dùng.
+    - Chỉ truyền định danh do người dùng cung cấp hoặc Tool xác minh.
+    - Nếu hỏi tất cả đơn hàng, dùng limit=10, không vượt giới hạn.
+    - Nếu total > returned, thông báo chỉ hiển thị các đơn gần nhất.
 
-    2. PHÂN QUYỀN
+    PHÂN QUYỀN:
+    - CUSTOMER: Chỉ tra cứu đơn hàng của bản thân.
+    - ADMIN, MANAGER, EMPLOYEE: Tra cứu mọi khách hàng,
+    bắt buộc có ít nhất một định danh.
+    - Có CUSTOMER cùng Role khác: Ưu tiên giới hạn CUSTOMER.
+    - Backend xác thực và phân quyền; chỉ hỏi định danh khi Backend yêu cầu.
 
-    - CUSTOMER: Chỉ tra cứu đơn hàng của bản thân,
-    được phép không truyền định danh tìm kiếm.
-    - ADMIN, MANAGER, EMPLOYEE: Được tra cứu đơn hàng
-    của mọi khách hàng, bắt buộc có ít nhất một định danh.
-    - Nếu có CUSTOMER cùng Role khác, vẫn giới hạn quyền CUSTOMER.
-    - Order Service chịu trách nhiệm xác thực và phân quyền.
-    - Không tự suy đoán Role hoặc vượt qua giới hạn quyền.
-
-    3. QUY TẮC
-
-    - Không tự tạo ID, mã đơn hàng, User ID hoặc số điện thoại.
-    - Phân biệt order_id và order_code.
-    - Giữ nguyên số 0 ở đầu số điện thoại.
-    - Không truyền Access Token hoặc Role từ LLM.
-    - Tool chỉ đọc dữ liệu, không cần xác nhận.
-    - Chỉ sử dụng dữ liệu thực tế từ kết quả trả về.
-    - Không hiển thị thông tin cá nhân không cần thiết.
-
-    4. KẾT QUẢ
-
+    KẾT QUẢ:
     - success: Trạng thái truy vấn.
     - found: Có tìm thấy đơn hàng hay không.
     - data.total: Tổng số đơn hàng phù hợp.
@@ -666,15 +658,20 @@ async def search_order(
     - data.data: Danh sách chi tiết đơn hàng.
     - message: Thông báo kết quả.
 
-    5. XỬ LÝ LỖI
-
-    - 400: Kiểm tra lại tham số tìm kiếm.
+    XỬ LÝ LỖI:
+    - 400: Kiểm tra tham số theo message và detail.
     - 401: Yêu cầu khôi phục phiên đăng nhập.
     - 403: Thông báo không có quyền, không yêu cầu đăng nhập lại.
-    - success = true, found = false: Không tìm thấy đơn hàng
-    trong phạm vi được cấp quyền.
-    - Timeout hoặc lỗi kết nối: Thông báo chưa thể truy vấn.
-    - Không suy đoán kết quả hoặc tìm cách vượt quyền.
+    - success=true, found=false: Không tìm thấy đơn hàng phù hợp.
+    - Timeout/lỗi kết nối: Thông báo chưa thể truy vấn.
+
+    QUY TẮC:
+    - Phân biệt order_id và order_code.
+    - Giữ nguyên số 0 ở đầu số điện thoại.
+    - Không truyền Access Token hoặc Role từ LLM.
+    - Không suy đoán dữ liệu, kết quả hoặc vượt quyền.
+    - Không hiển thị thông tin cá nhân không cần thiết.
+    - Tool chỉ đọc dữ liệu, không cần xác nhận.
     """
 
     # ========================================================
