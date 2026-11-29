@@ -366,15 +366,17 @@ export class RabbitMQService implements OnModuleInit, OnModuleDestroy{
           // PAYMENT FAILED
           // ======================================================
 
-          if (
-            routingKey ===
-            'payment.failed'
-          ) {
-            console.log(
-              `Payment failed for order ${payload.data.orderId}`,
-            );
+          if (routingKey === 'payment.failed') {
+            const result =
+              await this.updateOrderStatusService.markAsFailed(
+                payload.eventId,
+                payload.eventType,
+                payload.data,
+              );
 
-            // 
+            console.log(
+              `Order ${payload.data.orderId}: ${result.message}`,
+            );
           }
 
           // ======================================================
