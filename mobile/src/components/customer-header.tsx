@@ -1,6 +1,13 @@
-import { ChevronRight, Gift } from 'lucide-react-native';
+import {
+  ChevronRight,
+  Gift,
+  Laptop,
+  Smartphone,
+  Tablet,
+  type LucideIcon,
+} from 'lucide-react-native';
 import { router, usePathname, type Href } from 'expo-router';
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -146,6 +153,7 @@ export default function CustomerHeader() {
             active={pathname.startsWith(
               '/customer/product-category/dien-thoai-di-dong',
             )}
+            icon={Smartphone}
             label="Điện thoại"
             onPress={() =>
               router.push(
@@ -158,6 +166,7 @@ export default function CustomerHeader() {
             active={pathname.startsWith(
               '/customer/product-category/may-tinh-xach-tay',
             )}
+            icon={Laptop}
             label="Laptop"
             onPress={() =>
               router.push(
@@ -170,6 +179,7 @@ export default function CustomerHeader() {
             active={pathname.startsWith(
               '/customer/product-category/may-tinh-bang',
             )}
+            icon={Tablet}
             label="Máy tính bảng"
             onPress={() =>
               router.push('/customer/product-category/may-tinh-bang' as Href)
@@ -177,12 +187,7 @@ export default function CustomerHeader() {
           />
           <CategoryLink
             active={pathname.startsWith('/customer/promotion-list')}
-            icon={
-              <Gift
-                size={14}
-                color={pathname.startsWith('/customer/promotion-list') ? '#168b87' : '#475569'}
-              />
-            }
+            icon={Gift}
             label="Chương trình khuyến mãi"
             onPress={() => router.push('/customer/promotion-list' as Href)}
           />
@@ -196,12 +201,12 @@ export default function CustomerHeader() {
 
 function CategoryLink({
   active = false,
-  icon,
+  icon: Icon,
   label,
   onPress,
 }: {
   active?: boolean;
-  icon?: ReactNode;
+  icon: LucideIcon;
   label: string;
   onPress?: () => void;
 }) {
@@ -214,7 +219,7 @@ function CategoryLink({
       disabled={!onPress}
       accessibilityRole="button"
     >
-      {icon}
+      <Icon size={14} color={active ? '#168b87' : '#475569'} />
       <Text
         className={`text-xs font-semibold ${
           active ? 'text-[#168b87]' : 'text-slate-600'
