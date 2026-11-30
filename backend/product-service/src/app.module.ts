@@ -2,8 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ProductModule } from './products/product.module';
-
-
+import { RedisModule } from './redis/redis.module';
 
 // AI_SESSION
 import { SearchProductModule } from './ai_session/search_product/search_product.module';
@@ -33,6 +32,7 @@ import { GetProductPriceModule } from './ai_session/get_product_price/get_produc
       }),
       inject: [ConfigService],
     }),
+    RedisModule,
     ProductModule,
 
     // AI_SESSION
