@@ -95,4 +95,20 @@ export const adminPromotionService = {
     const response = await adminAxios.delete(`${PROMOTION_SERVICE_URL}/promotion-coupon/${couponId}`);
     return response.data;
   },
+
+  // 10. (PATCH) PUBLISH PROMOTION
+  async publishPromotion(promotionId: number) {
+    const response = await adminAxios.patch(
+      `${PROMOTION_SERVICE_URL}/promotion/${promotionId}/publish`,
+    );
+    return response.data;
+  },
+
+  // 11. (PATCH) CANCEL PROMOTION
+  async cancelPromotion(promotionId: number) {
+    const response = await adminAxios.patch(
+      `${PROMOTION_SERVICE_URL}/promotion/${promotionId}/cancel`,
+    );
+    return response.data;
+  },
 };
