@@ -22,7 +22,7 @@ export class ProductService {
     private readonly redisService: RedisService,
   ) {}
 
-  // // 1. GET -> product list by category slug 
+  // 1. GET -> product list by category slug 
   // async getProductListByCategorySlug(categorySlug: string, brandSlug?: string): Promise<{ category: Category; products: Product[] }> {
   //   const category = await this.categoryModel.findOne({ slug: categorySlug }).lean().exec();
 
@@ -107,7 +107,7 @@ export class ProductService {
         this.productModel
           .find({ categoryId: category.id })
           .select({
-            _id: 0,
+            _id: 1,
             image: 1,
             name: 1,
             slug: 1,
