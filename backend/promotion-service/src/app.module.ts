@@ -12,6 +12,9 @@ import { UpdatePromotionModule } from './admin_session/update_promotion/update_p
 import { AddPromotionSkusModule } from './admin_session/add_promotion_skus/add_promotion_skus.module';
 import { UpdatePromotionSkuModule } from './admin_session/update_promotion_sku/update_promotion_sku.module';
 import { DeletePromotionSkuModule } from './admin_session/delete_promotion_sku/delete_promotion_sku.module';
+import { AddPromotionCouponModule } from './admin_session/add_promotion_coupon/add_promotion_coupon.module';
+import { UpdatePromotionCouponModule } from './admin_session/update_promotion_coupon/update_promotion_coupon.module';
+import { DeletePromotionCouponModule } from './admin_session/delete_promotion_coupon/delete_promotion_coupon.module';
 
 @Module({
   imports: [
@@ -34,6 +37,10 @@ import { DeletePromotionSkuModule } from './admin_session/delete_promotion_sku/d
     AddPromotionSkusModule,
     UpdatePromotionSkuModule,
     DeletePromotionSkuModule,
+    AddPromotionCouponModule,
+    UpdatePromotionCouponModule,
+    DeletePromotionCouponModule,
+    
   ],
 
   controllers: [],
