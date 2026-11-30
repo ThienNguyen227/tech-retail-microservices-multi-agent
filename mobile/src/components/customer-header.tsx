@@ -1,6 +1,6 @@
-import { ChevronRight } from 'lucide-react-native';
+import { ChevronRight, Gift } from 'lucide-react-native';
 import { router, usePathname, type Href } from 'expo-router';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -175,6 +175,17 @@ export default function CustomerHeader() {
               router.push('/customer/product-category/may-tinh-bang' as Href)
             }
           />
+          <CategoryLink
+            active={pathname.startsWith('/customer/promotion-list')}
+            icon={
+              <Gift
+                size={14}
+                color={pathname.startsWith('/customer/promotion-list') ? '#168b87' : '#475569'}
+              />
+            }
+            label="Chương trình khuyến mãi"
+            onPress={() => router.push('/customer/promotion-list' as Href)}
+          />
         </ScrollView>
       </View>
     </SafeAreaView>
@@ -185,22 +196,25 @@ export default function CustomerHeader() {
 
 function CategoryLink({
   active = false,
+  icon,
   label,
   onPress,
 }: {
   active?: boolean;
+  icon?: ReactNode;
   label: string;
   onPress?: () => void;
 }) {
   return (
     <Pressable
-      className={`rounded-lg px-3 py-2 ${
+      className={`flex-row items-center gap-1.5 rounded-lg px-3 py-2 ${
         active ? 'bg-[#e6f5f4]' : 'bg-slate-50'
       }`}
       onPress={onPress}
       disabled={!onPress}
       accessibilityRole="button"
     >
+      {icon}
       <Text
         className={`text-xs font-semibold ${
           active ? 'text-[#168b87]' : 'text-slate-600'
