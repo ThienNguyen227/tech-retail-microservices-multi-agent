@@ -98,6 +98,23 @@ type CreatePromotionResponse = {
     Partial<Pick<Promotion, "promotion_skus" | "promotion_coupons">>;
 };
 
+type UpdatePromotionForm = Omit<
+  CreatePromotionForm,
+  "promotion_promotion_type_id"
+>;
+
+type UpdatePromotionResponse = {
+  success: boolean;
+  message: string;
+  data: Promotion;
+};
+
+type EditPromotionState = {
+  promotion: Promotion;
+  initialForm: UpdatePromotionForm;
+  fromDetail: boolean;
+};
+
 type PromotionListResponse = {
   success: boolean;
   message: string;
@@ -188,6 +205,21 @@ function formatDateTime(value: string) {
     year: "numeric",
     hour12: false,
   });
+}
+
+// Chuyển ISO UTC từ Backend sang datetime-local theo giờ Việt Nam.
+function toVietnamDateTimeInput(value: string) {
+  const timestamp = new Date(value).getTime();
+  if (!Number.isFinite(timestamp)) return "";
+  return new Date(timestamp + 7 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 16);
+}
+
+function canEditPromotion(promotion: Promotion) {
+  return ["DRAFT", "SCHEDULED"].includes(
+    promotion.promotion_status.promotion_status_code,
+  );
 }
 
 const VND_FORMATTER = new Intl.NumberFormat("vi-VN", {
@@ -285,6 +317,17 @@ export default function ManagePromotionPage() {
   const createButtonRef = useRef<HTMLButtonElement>(null);
   const createDialogRef = useRef<HTMLDivElement>(null);
   const createNameRef = useRef<HTMLInputElement>(null);
+
+  // UPDATE PROMOTION
+  const [editState, setEditState] = useState<EditPromotionState | null>(null);
+  const [editForm, setEditForm] = useState<UpdatePromotionForm | null>(null);
+  const [updating, setUpdating] = useState(false);
+  const [updateError, setUpdateError] = useState("");
+  const updatingRef = useRef(false);
+  const editDialogRef = useRef<HTMLDivElement>(null);
+  const editNameRef = useRef<HTMLInputElement>(null);
+  const editTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const detailEditButtonRef = useRef<HTMLButtonElement>(null);
 
   // ==========================================================
   // 4.2. FETCH PROMOTION LIST
@@ -517,6 +560,7 @@ export default function ManagePromotionPage() {
   // ==========================================================
 
   function handleRefresh() {
+    if (creatingRef.current || updatingRef.current || editState || showCreateModal) return;
     setCurrentPage(1);
     setReloadKey((previous) => previous + 1);
   }
@@ -641,6 +685,133 @@ export default function ManagePromotionPage() {
     }
   }
 
+  // OPEN UPDATE PROMOTION MODAL
+  function handleOpenEdit(
+    promotion: Promotion,
+    trigger: HTMLButtonElement,
+    fromDetail = false,
+  ) {
+    if (loading || creatingRef.current || updatingRef.current || !canEditPromotion(promotion)) return;
+
+    const initialForm: UpdatePromotionForm = {
+      promotion_name: promotion.promotion_name,
+      promotion_description: promotion.promotion_description,
+      promotion_start_at: toVietnamDateTimeInput(promotion.promotion_start_at),
+      promotion_end_at: toVietnamDateTimeInput(promotion.promotion_end_at),
+    };
+
+    editTriggerRef.current = trigger;
+    setEditState({ promotion, initialForm, fromDetail });
+    setEditForm({ ...initialForm });
+    setUpdateError("");
+    setSuccessMessage("");
+  }
+
+  function handleCloseEdit() {
+    if (updatingRef.current) return;
+    setEditState(null);
+    setEditForm(null);
+    setUpdateError("");
+  }
+
+  function updateEditForm<K extends keyof UpdatePromotionForm>(
+    field: K,
+    value: UpdatePromotionForm[K],
+  ) {
+    setEditForm((previous) => previous ? { ...previous, [field]: value } : previous);
+    setUpdateError("");
+  }
+
+  // SUBMIT UPDATE PROMOTION
+  async function handleUpdatePromotion(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editState || !editForm || updatingRef.current) return;
+
+    setUpdateError("");
+    const { promotion, initialForm } = editState;
+    const name = editForm.promotion_name.trim();
+    const description = editForm.promotion_description.trim();
+
+    if (!name || !description) {
+      setUpdateError("Vui lòng nhập tên và mô tả chương trình khuyến mãi.");
+      return;
+    }
+    if (!editForm.promotion_start_at || !editForm.promotion_end_at) {
+      setUpdateError("Vui lòng chọn thời gian bắt đầu và kết thúc.");
+      return;
+    }
+
+    // Giữ nguyên timestamp gốc nếu người dùng không sửa thời gian,
+    // tránh làm mất giây/mili giây vì input chỉ hiển thị đến phút.
+    const startChanged = editForm.promotion_start_at !== initialForm.promotion_start_at;
+    const endChanged = editForm.promotion_end_at !== initialForm.promotion_end_at;
+    const startAt = new Date(startChanged
+      ? `${editForm.promotion_start_at}+07:00`
+      : promotion.promotion_start_at);
+    const endAt = new Date(endChanged
+      ? `${editForm.promotion_end_at}+07:00`
+      : promotion.promotion_end_at);
+
+    if (!Number.isFinite(startAt.getTime()) || !Number.isFinite(endAt.getTime())) {
+      setUpdateError("Thời gian chương trình khuyến mãi không hợp lệ.");
+      return;
+    }
+    if (endAt.getTime() <= startAt.getTime()) {
+      setUpdateError("Thời gian kết thúc phải lớn hơn thời gian bắt đầu.");
+      return;
+    }
+
+    // PATCH chỉ gửi các trường đã thay đổi; không gửi loại hoặc trạng thái.
+    const payload: Partial<UpdatePromotionForm> = {};
+    if (name !== initialForm.promotion_name.trim()) payload.promotion_name = name;
+    if (description !== initialForm.promotion_description.trim()) payload.promotion_description = description;
+    if (startChanged) payload.promotion_start_at = startAt.toISOString();
+    if (endChanged) payload.promotion_end_at = endAt.toISOString();
+
+    if (Object.keys(payload).length === 0) {
+      setUpdateError("Bạn chưa thay đổi thông tin nào.");
+      return;
+    }
+
+    updatingRef.current = true;
+    setUpdating(true);
+    try {
+      const response: UpdatePromotionResponse = await adminPromotionService.updatePromotion(
+        promotion.promotion_id,
+        payload,
+      );
+
+      if (response?.success !== true || !response.data ||
+          response.data.promotion_id !== promotion.promotion_id) {
+        throw new Error(response?.message || "Không nhận được dữ liệu chương trình vừa cập nhật.");
+      }
+
+      // API PATCH trả về đầy đủ quan hệ. Dự phòng khi response thiếu hai mảng.
+      const updatedPromotion = response.data;
+      setPromotions((previous) => previous.map((item) =>
+        item.promotion_id === promotion.promotion_id
+          ? {
+              ...item,
+              ...updatedPromotion,
+              promotion_skus: updatedPromotion.promotion_skus ?? item.promotion_skus,
+              promotion_coupons: updatedPromotion.promotion_coupons ?? item.promotion_coupons,
+            }
+          : item,
+      ));
+
+      // selectedPromotion được tính từ promotions nên modal chi tiết tự đồng bộ.
+      // Nếu chỉnh sửa từ modal chi tiết, modal chi tiết sẽ hiện lại khi đóng form.
+      setEditState(null);
+      setEditForm(null);
+      setSuccessMessage(response.message || "Cập nhật chương trình khuyến mãi thành công.");
+    } catch (error) {
+      setUpdateError(getErrorMessage(error, "Không thể cập nhật chương trình khuyến mãi."));
+    } finally {
+      updatingRef.current = false;
+      setUpdating(false);
+    }
+  }
+
   // TỰ ĐỘNG ẨN THÔNG BÁO THÀNH CÔNG
   useEffect(() => {
     if (!successMessage) return;
@@ -656,13 +827,35 @@ export default function ManagePromotionPage() {
     return () => trigger?.focus();
   }, [showCreateModal]);
 
+  // FOCUS UPDATE MODAL VÀ KHÔI PHỤC FOCUS KHI ĐÓNG
+  useEffect(() => {
+    if (!editState) return;
+    const trigger = editTriggerRef.current;
+    editNameRef.current?.focus();
+    return () => {
+      if (editState.fromDetail) {
+        detailEditButtonRef.current?.focus();
+      } else if (trigger?.isConnected) {
+        trigger.focus();
+      } else {
+        createButtonRef.current?.focus();
+      }
+    };
+  }, [editState]);
+
   // CLOSE MODALS WITH ESC / LOCK BODY SCROLL
   useEffect(() => {
-    if (selectedPromotionId === null && !showCreateModal) return;
+    if (selectedPromotionId === null && !showCreateModal && !editState) return;
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
-        if (showCreateModal) {
+        if (editState) {
+          if (!updatingRef.current) {
+            setEditState(null);
+            setEditForm(null);
+            setUpdateError("");
+          }
+        } else if (showCreateModal) {
           if (!creatingRef.current) {
             setShowCreateModal(false);
             setCreateError("");
@@ -672,9 +865,9 @@ export default function ManagePromotionPage() {
         }
       }
 
-      // Giữ Tab focus bên trong modal tạo chương trình.
-      if (event.key === "Tab" && showCreateModal && createDialogRef.current) {
-        const dialog = createDialogRef.current;
+      // Giữ Tab focus bên trong modal tạo hoặc chỉnh sửa chương trình.
+      const dialog = editState ? editDialogRef.current : showCreateModal ? createDialogRef.current : null;
+      if (event.key === "Tab" && dialog) {
         const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(
           'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]',
         )).filter((element) => !element.matches(":disabled"));
@@ -704,7 +897,7 @@ export default function ManagePromotionPage() {
       window.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = previousOverflow;
     };
-  }, [selectedPromotionId, showCreateModal]);
+  }, [selectedPromotionId, showCreateModal, editState]);
 
   // ==========================================================
   // 5. RENDER
@@ -1205,9 +1398,9 @@ export default function ManagePromotionPage() {
                             ) && (
                               <button
                                 type="button"
-                                disabled
-                                title="Chưa triển khai API cập nhật"
-                                className="cursor-not-allowed rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-400"
+                                onClick={(event) => handleOpenEdit(promotion, event.currentTarget)}
+                                disabled={loading || updating}
+                                className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
                               >
                                 Sửa
                               </button>
@@ -1462,6 +1655,168 @@ export default function ManagePromotionPage() {
         </div>
       )}
 
+      {/* ==================================================
+          UPDATE PROMOTION MODAL
+      ================================================== */}
+
+      {editState && editForm && (
+        <div
+          onClick={handleCloseEdit}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+        >
+          <div
+            ref={editDialogRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-promotion-title"
+            onClick={(event) => event.stopPropagation()}
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-5">
+              <div>
+                <h2 id="edit-promotion-title" className="text-xl font-bold text-slate-900">
+                  Chỉnh sửa chương trình khuyến mãi
+                </h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  Mã chương trình: #{editState.promotion.promotion_id}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Đóng modal chỉnh sửa khuyến mãi"
+                disabled={updating}
+                onClick={handleCloseEdit}
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-2xl text-slate-500 transition hover:bg-slate-100 disabled:opacity-40"
+              >
+                ×
+              </button>
+            </div>
+
+            <form onSubmit={handleUpdatePromotion} className="flex min-h-0 flex-1 flex-col" aria-busy={updating}>
+              <div className="space-y-5 overflow-y-auto p-6">
+                {updateError && (
+                  <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                    {updateError}
+                  </div>
+                )}
+
+                <fieldset disabled={updating} className="min-w-0 space-y-5 disabled:opacity-70">
+                  <div>
+                    <label htmlFor="edit-promotion-name" className="mb-2 block text-sm font-semibold text-slate-700">
+                      Tên chương trình <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      ref={editNameRef}
+                      id="edit-promotion-name"
+                      type="text"
+                      required
+                      value={editForm.promotion_name}
+                      onChange={(event) => updateEditForm("promotion_name", event.target.value)}
+                      placeholder="VD: Khuyến mãi Giáng sinh 2026"
+                      className="h-11 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="edit-promotion-description" className="mb-2 block text-sm font-semibold text-slate-700">
+                      Mô tả chương trình <span className="text-red-500">*</span>
+                    </label>
+                    <textarea
+                      id="edit-promotion-description"
+                      required
+                      rows={4}
+                      value={editForm.promotion_description}
+                      onChange={(event) => updateEditForm("promotion_description", event.target.value)}
+                      placeholder="Nhập nội dung mô tả chương trình..."
+                      className="w-full resize-y rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="edit-promotion-type" className="mb-2 block text-sm font-semibold text-slate-700">
+                      Loại khuyến mãi
+                    </label>
+                    <input
+                      id="edit-promotion-type"
+                      type="text"
+                      value={editState.promotion.promotion_type.promotion_type_name}
+                      readOnly
+                      className="h-11 w-full rounded-lg border border-slate-200 bg-slate-100 px-3 text-sm text-slate-600 outline-none"
+                    />
+                    <p className="mt-1.5 text-xs text-slate-500">
+                      Không được thay đổi loại khuyến mãi sau khi tạo.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="min-w-0">
+                      <label htmlFor="edit-promotion-start" className="mb-2 block text-sm font-semibold text-slate-700">
+                        Thời gian bắt đầu <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        id="edit-promotion-start"
+                        type="datetime-local"
+                        required
+                        value={editForm.promotion_start_at}
+                        onChange={(event) => updateEditForm("promotion_start_at", event.target.value)}
+                        className="h-11 w-full min-w-0 rounded-lg border border-slate-300 px-3 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <label htmlFor="edit-promotion-end" className="mb-2 block text-sm font-semibold text-slate-700">
+                        Thời gian kết thúc <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        id="edit-promotion-end"
+                        type="datetime-local"
+                        required
+                        min={editForm.promotion_start_at || undefined}
+                        value={editForm.promotion_end_at}
+                        onChange={(event) => updateEditForm("promotion_end_at", event.target.value)}
+                        className="h-11 w-full min-w-0 rounded-lg border border-slate-300 px-3 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-xs text-slate-500">Thời gian được tính theo giờ Việt Nam (UTC+7).</p>
+                </fieldset>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-sm font-medium text-slate-600">Trạng thái hiện tại</span>
+                    <span className={`rounded-full px-3 py-1 text-xs font-semibold ${STATUS_CONFIG[editState.promotion.promotion_status.promotion_status_code]?.className || "bg-slate-100 text-slate-700"}`}>
+                      {editState.promotion.promotion_status.promotion_status_name}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-sm leading-6 text-slate-500">
+                    Chỉ cập nhật thông tin chung. Trạng thái và danh sách SKU/Coupon không thay đổi qua thao tác này.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4">
+                <button
+                  type="button"
+                  disabled={updating}
+                  onClick={handleCloseEdit}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Đóng
+                </button>
+                <button
+                  type="submit"
+                  disabled={updating}
+                  className="flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {updating && <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />}
+                  {updating ? "Đang lưu..." : "Lưu thay đổi"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* SUCCESS TOAST */}
       {successMessage && (
         <div role="status" className="fixed right-4 top-4 z-[60] flex max-w-[calc(100%-2rem)] items-start gap-3 rounded-xl border border-emerald-200 bg-white p-4 shadow-xl sm:max-w-md">
@@ -1478,7 +1833,7 @@ export default function ManagePromotionPage() {
           7. PROMOTION DETAIL MODAL
       ================================================== */}
 
-      {selectedPromotion && (
+      {selectedPromotion && !editState && (
         <div
           onClick={handleCloseDetail}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
@@ -1863,9 +2218,10 @@ export default function ManagePromotionPage() {
               ) && (
                 <button
                   type="button"
-                  disabled
-                  title="Chưa triển khai API cập nhật chương trình"
-                  className="cursor-not-allowed rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 opacity-50"
+                  ref={detailEditButtonRef}
+                  onClick={(event) => handleOpenEdit(selectedPromotion, event.currentTarget, true)}
+                  disabled={loading || updating}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Chỉnh sửa
                 </button>
