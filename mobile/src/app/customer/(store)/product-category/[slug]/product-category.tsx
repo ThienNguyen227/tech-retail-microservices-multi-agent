@@ -169,7 +169,7 @@ export default function ProductCategoryPage() {
         refreshing={refreshing}
         onRefresh={() => { if (!loading && !refreshRequested.current) { refreshRequested.current = true; setRefreshing(true); setRefreshKey((value) => value + 1); } }}
         data={loading || error ? [] : filteredProducts}
-        keyExtractor={(item) => item._id}
+        keyExtractor={(item) => item.slug}
         renderItem={renderProduct}
         contentContainerClassName="px-4 pb-10 pt-4"
         showsVerticalScrollIndicator={false}

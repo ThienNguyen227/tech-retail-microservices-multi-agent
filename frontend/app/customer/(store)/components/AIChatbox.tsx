@@ -1386,8 +1386,13 @@ export default function AIChatBot() {
                               ),
 
                               table: ({ children }) => (
-                                <div className="my-3 w-full overflow-x-auto rounded-lg border border-[#d8f0f1]">
-                                  <table className="w-full border-collapse text-left text-xs">
+                                <div
+                                  className="my-3 w-full max-w-full overflow-x-auto rounded-lg border border-[#d8f0f1]"
+                                  tabIndex={0}
+                                  role="region"
+                                  aria-label="Bảng trong trả lời của AI"
+                                >
+                                  <table className="w-max min-w-full border-collapse text-left text-xs">
                                     {children}
                                   </table>
                                 </div>
@@ -1400,14 +1405,16 @@ export default function AIChatBot() {
                               ),
 
                               th: ({ children }) => (
-                                <th className="border-b border-[#d8f0f1] px-3 py-2 font-semibold">
+                                <th className="whitespace-nowrap border-b border-[#d8f0f1] px-3 py-2 font-semibold">
                                   {children}
                                 </th>
                               ),
 
                               td: ({ children }) => (
-                                <td className="border-b border-gray-100 px-3 py-2">
-                                  {children}
+                                <td className="border-b border-gray-100 px-3 py-2 align-top">
+                                  <div className="max-w-72 whitespace-normal break-words">
+                                    {children}
+                                  </div>
                                 </td>
                               ),
 

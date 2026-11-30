@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { isAxiosError } from 'axios';
 import {
   ActivityIndicator,
   Animated,
@@ -14,18 +15,32 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import Markdown from 'react-native-markdown-display';
+import Markdown, { type ASTNode } from 'react-native-markdown-display';
 import Svg, { Path } from 'react-native-svg';
 
 import { LinearGradient } from 'expo-linear-gradient';
+import {
+  Bot,
+  Menu,
+  MessageSquare,
+  MoreHorizontal,
+  PanelLeftClose,
+  Pencil,
+  Plus,
+  Send,
+  Trash2,
+} from 'lucide-react-native';
 
 import { AI_SERVICE_URL } from '@/constants/api';
+import { customerAxios } from '@/lib/axios/customer-axios';
 import { getStoredUser } from '@/lib/storage/secure_storage';
 
 // ==================== API ====================
 
 const AI_PRODUCT_URL = `${AI_SERVICE_URL}/product`;
 const AI_CONVERSATION_URL = `${AI_SERVICE_URL}/conversations`;
+const AI_SEND_TIMEOUT_MS = 30_000;
+const AI_HISTORY_CHECK_DELAYS_MS = [0, 1_000, 2_500];
 
 
 
@@ -34,6 +49,7 @@ type AIMessage = {
   role: 'user' | 'assistant';
   content: string;
   created_at?: string;
+  unconfirmed?: boolean;
 };
 
 type AIConversation = {
@@ -97,6 +113,92 @@ function getErrorMessage(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
 }
 
+async function recoverAIReply(conversationId: string, sent: AIMessage, previousMatches: number) {
+  const url = `${AI_PRODUCT_URL}/conversations/${encodeURIComponent(conversationId)}/messages`;
+  const sentAt = Date.parse(sent.created_at ?? '');
+
+  for (const delay of AI_HISTORY_CHECK_DELAYS_MS) {
+    if (delay > 0) await new Promise<void>((resolve) => setTimeout(resolve, delay));
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4_000);
+    try {
+      const { messages = [] } = await requestAI<MessageListResponse>(url, {
+        signal: controller.signal,
+      });
+      const question = messages.at(-2);
+      const reply = messages.at(-1);
+      if (
+        question?.role === 'user' &&
+        question.content === sent.content &&
+        Date.parse(question.created_at ?? '') >= sentAt - 5_000 &&
+        reply?.role === 'assistant' &&
+        messages.filter((message) => message.role === 'user' && message.content === sent.content).length > previousMatches
+      ) {
+        return messages;
+      }
+    } catch {
+      // Kết nối có thể chưa phục hồi khi kiểm tra lịch sử lần đầu.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return null;
+}
+
+function getMarkdownText(node: ASTNode): string {
+  return node.children.length
+    ? node.children.map(getMarkdownText).join('')
+    : node.content;
+}
+
+function getTableColumnWidths(table?: ASTNode) {
+  const header = table?.children.find((node) => node.type === 'thead');
+
+  return header?.children[0]?.children.map((cell) => {
+    const label = getMarkdownText(cell).trim().toLowerCase();
+
+    if (label === 'sản phẩm' || label === 'tên sản phẩm') return 240;
+    if (label === 'mã đơn' || label === 'mã đơn hàng') return 216;
+    if (label === 'số lượng') return 100;
+    if (label === 'phương thức nhận' || label === 'phương thức nhận hàng') return 176;
+
+    return 160;
+  }) ?? [];
+}
+
+function MarkdownTable({
+  tableWidth,
+  children,
+}: {
+  tableWidth: number;
+  children: React.ReactNode;
+}) {
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const overflows = viewportWidth > 0 && tableWidth > viewportWidth;
+
+  return (
+    <View
+      className="my-1.5 max-w-full"
+      style={{ flexGrow: 0 }}
+      onLayout={(event) => setViewportWidth(event.nativeEvent.layout.width)}
+    >
+      {overflows && (
+        <Text className="mb-1 text-xs text-slate-500">Vuốt ngang để xem thêm</Text>
+      )}
+      <ScrollView
+        horizontal
+        nestedScrollEnabled
+        showsHorizontalScrollIndicator
+        style={{ flexGrow: 0 }}
+      >
+        {children}
+      </ScrollView>
+    </View>
+  );
+}
+
 function MarkdownMessage({
   content,
   user,
@@ -109,6 +211,31 @@ function MarkdownMessage({
   return (
     <Markdown
       rules={{
+        table: (node, children, _parents, styles) => {
+          const tableWidth = getTableColumnWidths(node).reduce((total, width) => total + width, 2);
+
+          return (
+            <MarkdownTable key={node.key} tableWidth={tableWidth}>
+              <View style={[styles._VIEW_SAFE_table, { width: tableWidth }]}>
+                {children}
+              </View>
+            </MarkdownTable>
+          );
+        },
+        tr: (node, children, parents, styles) => {
+          const widths = getTableColumnWidths(parents.find((parent) => parent.type === 'table'));
+
+          return (
+            <View key={node.key} style={styles._VIEW_SAFE_tr}>
+              {children.map((cell, index) => (
+                <View key={node.children[index].key} style={{ width: widths[index] ?? 160 }}>
+                  {cell}
+                </View>
+              ))}
+            </View>
+          );
+        },
+
         // Văn bản thông thường
         text: (node, _children, _parent, styles) => (
           <Text key={node.key} selectable style={styles.text}>
@@ -208,28 +335,29 @@ function MarkdownMessage({
         },
         table: {
           borderWidth: 1,
-          borderColor: user ? '#ffffff80' : '#cbd5e1',
+          borderColor: user ? '#ffffff80' : '#d8f0f1',
           borderRadius: 6,
-          marginVertical: 6,
         },
         thead: {
-          backgroundColor: user ? '#08717a' : '#e2e8f0',
+          backgroundColor: user ? '#08717a' : '#eefafa',
         },
         th: {
+          flex: 0,
           padding: 5,
           borderWidth: 1,
-          borderColor: user ? '#ffffff80' : '#cbd5e1',
+          borderColor: user ? '#ffffff80' : '#d8f0f1',
           fontWeight: '700',
           color: textColor,
         },
         tr: {
           borderBottomWidth: 1,
-          borderColor: user ? '#ffffff80' : '#cbd5e1',
+          borderColor: user ? '#ffffff80' : '#f3f4f6',
         },
         td: {
+          flex: 0,
           padding: 5,
           borderWidth: 1,
-          borderColor: user ? '#ffffff80' : '#cbd5e1',
+          borderColor: user ? '#ffffff80' : '#f3f4f6',
           color: textColor,
         },
         link: {
@@ -308,7 +436,9 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState('');
+  const [conversationError, setConversationError] = useState('');
+  const [messageError, setMessageError] = useState<{ conversationId: string; text: string } | null>(null);
+  const [dialogError, setDialogError] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [actionConversationId, setActionConversationId] = useState<string | null>(null);
   const [conversationAction, setConversationAction] = useState<ConversationAction>(null);
@@ -501,6 +631,11 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
       },
       onPanResponderRelease: () => {
         if (!hasMoved.current) {
+          setConversationError('');
+          setMessageError(null);
+          setDialogError('');
+          setConversationAction(null);
+          setMenuOpen(false);
           setVisible(true);
         }
       },
@@ -509,13 +644,16 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
   // Lấy danh sách hội thoại khi mở chatbox
   useEffect(() => {
     if (!visible) return;
+    let active = true;
     getStoredUser().then(({ userId: storedUserId }) => {
+      if (!active) return;
       setUserId(storedUserId);
       if (storedUserId) {
         setLoading(true);
         const params = new URLSearchParams({ user_id: storedUserId });
-        requestAI<ConversationListResponse>(`${AI_PRODUCT_URL}/conversations?${params.toString()}`)
+        return requestAI<ConversationListResponse>(`${AI_PRODUCT_URL}/conversations?${params.toString()}`)
           .then((data) => {
+            if (!active) return;
             const items = (data.conversations ?? []).map((item) => ({
               id: item.conversation_id,
               title: item.title || 'Cuộc trò chuyện mới',
@@ -531,34 +669,51 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
                 : items[0]?.id ?? null,
             );
           })
-          .catch((requestError) => setError(getErrorMessage(requestError, 'Không thể tải lịch sử chat.')))
-          .finally(() => setLoading(false));
+          .finally(() => {
+            if (active) setLoading(false);
+          });
       }
+      setLoading(false);
     }).catch((requestError) => {
-      setError(getErrorMessage(requestError, 'Không thể tải lịch sử chat.'));
+      if (!active) return;
+      setLoading(false);
+      setConversationError(getErrorMessage(requestError, 'Không thể tải lịch sử chat.'));
     });
+    return () => { active = false; };
   }, [visible]);
 
   // Lấy danh sách tin nhắn của hội thoại đang hoạt động
   useEffect(() => {
-    if (!activeId) return;
+    if (!visible || !activeId) return;
+    let active = true;
     const conversationId = activeId;
     requestAI<MessageListResponse>(
       `${AI_PRODUCT_URL}/conversations/${encodeURIComponent(conversationId)}/messages`,
     )
       .then((data) => {
+        if (!active) return;
         setConversations((items) => items.map((item) => item.id === conversationId ? { ...item, messages: data.messages ?? [] } : item));
       })
-      .catch((requestError) => setError(getErrorMessage(requestError, 'Không thể tải tin nhắn.')))
-      .finally(() => setLoading(false));
-  }, [activeId, historyVersion]);
+      .catch((requestError) => {
+        if (active) setMessageError({
+          conversationId,
+          text: getErrorMessage(requestError, 'Không thể tải tin nhắn.'),
+        });
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [visible, activeId, historyVersion]);
 
   const activeConversation = conversations.find((item) => item.id === activeId);
+  const historyActionsDisabled = !userId || loading || sending;
+  const sendDisabled = historyActionsDisabled || !activeConversation || !input.trim();
 
   const createConversation = async () => {
     if (!userId || loading || sending) return;
     setLoading(true);
-    setError('');
+    setConversationError('');
     try {
       const params = new URLSearchParams({ user_id: userId });
       if (activeConversation?.messages.length && activeId) {
@@ -577,8 +732,10 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
       setConversations((items) => [conversation, ...items.filter((item) => item.id !== conversation.id)]);
       setActiveId(conversation.id);
       setInput('');
+      setMessageError(null);
+      closeSidebar();
     } catch (requestError) {
-      setError(getErrorMessage(requestError, 'Không thể tạo cuộc trò chuyện.'));
+      setConversationError(getErrorMessage(requestError, 'Không thể tạo cuộc trò chuyện.'));
     } finally {
       setLoading(false);
     }
@@ -588,11 +745,17 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
     const content = input.trim();
     if (!userId || !activeId || !content || sending) return;
     const currentId = activeId;
+    const previousMatches = activeConversation?.messages.filter(
+      (message) =>
+        message.role === 'user' && !message.unconfirmed && message.content === content,
+    ).length ?? 0;
+    const sentAt = new Date().toISOString();
     const userMessage: AIMessage = {
-      id: `local-${Date.now()}`,
+      id: `local-${sentAt}`,
       role: 'user',
       content,
-      created_at: new Date().toISOString(),
+      created_at: sentAt,
+      unconfirmed: true,
     };
     setConversations((items) => items.map((item) => item.id === currentId ? {
       ...item,
@@ -601,21 +764,24 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
     } : item));
     setInput('');
     setSending(true);
-    setError('');
+    setMessageError(null);
     try {
       const params = new URLSearchParams({
         message: content,
         user_id: userId,
         conversation_id: currentId,
       });
-      const response = await requestAI<ChatResponse>(
+      const { data: response } = await customerAxios.post<ChatResponse>(
         `${AI_PRODUCT_URL}?${params.toString()}`,
-        { method: 'POST' },
+        null,
+        { timeout: AI_SEND_TIMEOUT_MS },
       );
       setConversations((items) => items.map((item) => item.id === currentId ? {
         ...item,
         id: response.conversation_id,
-        messages: [...item.messages, {
+        messages: [...item.messages.map((message) =>
+          message.id === userMessage.id ? { ...message, unconfirmed: false } : message,
+        ), {
           id: `assistant-${Date.now()}`,
           role: 'assistant',
           content: response.message,
@@ -625,7 +791,33 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
       } : item));
       if (response.conversation_id !== currentId) setActiveId(response.conversation_id);
     } catch (requestError) {
-      setError(getErrorMessage(requestError, 'Không thể gửi tin nhắn.'));
+      const connectionInterrupted = isAxiosError(requestError) &&
+        !requestError.response &&
+        ['ERR_NETWORK', 'ECONNABORTED', 'ETIMEDOUT'].includes(requestError.code ?? '');
+
+      if (connectionInterrupted) {
+        const messages = await recoverAIReply(currentId, userMessage, previousMatches);
+        if (messages) {
+          setConversations((items) => items.map((item) =>
+            item.id === currentId
+              ? { ...item, messages, updated_at: messages.at(-1)?.created_at }
+              : item,
+          ));
+          return;
+        }
+      }
+
+      const detail = isAxiosError(requestError)
+        ? requestError.response?.data?.detail
+        : undefined;
+      setMessageError({
+        conversationId: currentId,
+        text: typeof detail === 'string'
+          ? detail
+          : connectionInterrupted
+            ? 'Chưa nhận được phản hồi từ AI. Hãy kiểm tra lại lịch sử trước khi gửi lại.'
+            : getErrorMessage(requestError, 'Không thể gửi tin nhắn.'),
+      });
     } finally {
       setSending(false);
     }
@@ -633,6 +825,7 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
 
   const deleteConversation = async (conversationId: string) => {
     if (!userId || loading || sending) return;
+    setDialogError('');
     setLoading(true);
     try {
       const params = new URLSearchParams({ user_id: userId });
@@ -641,16 +834,22 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
       });
       const remaining = conversations.filter((item) => item.id !== conversationId);
       setConversations(remaining);
-      if (activeId === conversationId) setActiveId(remaining[0]?.id ?? null);
+      if (activeId === conversationId) {
+        setActiveId(remaining[0]?.id ?? null);
+        setMessageError(null);
+      }
+      setConversationAction(null);
+      setActionConversationId(null);
     } catch (requestError) {
-      setError(getErrorMessage(requestError, 'Không thể xóa cuộc trò chuyện.'));
+      setDialogError(getErrorMessage(requestError, 'Không thể xóa cuộc trò chuyện.'));
     } finally {
       setLoading(false);
     }
   };
 
   const renameConversation = async () => {
-    if (!userId || !actionConversationId || !renameTitle.trim()) return;
+    if (!userId || !actionConversationId || !renameTitle.trim() || loading || sending) return;
+    setDialogError('');
     setLoading(true);
     try {
       const params = new URLSearchParams({
@@ -668,7 +867,7 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
       setActionConversationId(null);
       setRenameTitle('');
     } catch (requestError) {
-      setError(getErrorMessage(requestError, 'Không thể đổi tên cuộc trò chuyện.'));
+      setDialogError(getErrorMessage(requestError, 'Không thể đổi tên cuộc trò chuyện.'));
     } finally {
       setLoading(false);
     }
@@ -695,6 +894,7 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
             ? y + rowHeight + spacing - insets.top
             : y - menuHeight - spacing - insets.top;
 
+        setDialogError('');
         setMenuPosition({ top, left });
         setActionConversationId(conversation.id);
         setRenameTitle(conversation.title);
@@ -869,11 +1069,12 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
             <View className="flex-1 bg-[#f7fafb]">
               <View className="flex-row items-center justify-between bg-[#073b4c] px-4 pb-4 pt-3">
                 <Pressable
-                  className="mr-3 h-10 w-10 items-center justify-center rounded-lg bg-white/10"
+                  className="mr-3 h-11 w-11 items-center justify-center rounded-lg bg-white/10"
                   onPress={() => setMenuOpen(true)}
-                  accessibilityLabel="Mở lịch sử hội thoại"
+                  accessibilityRole="button"
+                  accessibilityLabel="Mở lịch sử chat"
                 >
-                  <Text className="text-2xl text-white">☰</Text>
+                  <Menu size={19} color="#ffffff" />
                 </Pressable>
                 <View className="flex-1">
                   <Text className="text-lg font-bold text-white">AI Assistant</Text>
@@ -913,7 +1114,9 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
                     )}
                     
                     {/* Hiển thị lỗi ở cuối đoạn chat */}
-                    {error ? <Text className="rounded-xl bg-red-50 p-3 text-sm text-red-600">{error}</Text> : null}
+                    {messageError && messageError.conversationId === activeId ? (
+                      <ChatError message={messageError.text} onDismiss={() => setMessageError(null)} />
+                    ) : null}
 
                     {/* Hiển thị hiệu ứng khi AI đang xử lý câu hỏi */}
                     {sending && (
@@ -924,7 +1127,20 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
                   </ScrollView>
                   <View className="shrink-0 flex-row items-end gap-2 border-t border-slate-200 bg-white p-3">
                     <TextInput className="max-h-24 min-h-11 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700" value={input} onChangeText={setInput} placeholder="Hỏi về sản phẩm..." placeholderTextColor="#94a3b8" multiline editable={!sending} />
-                    <Pressable className={`h-11 w-11 items-center justify-center rounded-xl bg-[#168b87] ${sending ? 'opacity-50' : ''}`} onPress={() => void sendMessage()} disabled={sending}><Text className="text-lg text-white">➤</Text></Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Gửi tin nhắn"
+                      accessibilityState={{ disabled: sendDisabled, busy: sending }}
+                      className="h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#087f8c] active:bg-[#066873] disabled:opacity-40"
+                      disabled={sendDisabled}
+                      onPress={() => void sendMessage()}
+                    >
+                      {sending ? (
+                        <ActivityIndicator size="small" color="#ffffff" />
+                      ) : (
+                        <Send size={17} color="#ffffff" />
+                      )}
+                    </Pressable>
                   </View>
                 </>
               )}
@@ -945,67 +1161,130 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
 
                   {/* Slide menu */}
                   <Animated.View
-                    className="h-full w-[82%] bg-white px-4 pb-6 pt-12 shadow-2xl"
+                    className="h-full w-[82%] border-r border-slate-200 bg-[#f7fafb] shadow-2xl"
                     style={{
                       transform: [{ translateX: sidebarTranslateX }],
                     }}
                   >
-                    <View className="mb-5">
-                      <Text className="text-lg font-bold text-slate-800">
-                        Lịch sử hội thoại
+                    <View className="flex-row items-center justify-between border-b border-slate-200 px-4 py-2">
+                      <Text accessibilityRole="header" className="text-sm font-semibold text-slate-800">
+                        Lịch sử chat
                       </Text>
+
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Đóng lịch sử chat"
+                        className="h-11 w-11 items-center justify-center rounded-lg active:bg-slate-200"
+                        onPress={closeSidebar}
+                      >
+                        <PanelLeftClose size={18} color="#64748b" />
+                      </Pressable>
                     </View>
 
-                    <Pressable
-                      className="mb-4 rounded-xl bg-[#168b87] px-4 py-3"
-                      onPress={() => {
-                        closeSidebar();
-                        void createConversation();
-                      }}
+                    <View className="p-3">
+                      <Pressable
+                        accessibilityRole="button"
+                        className="min-h-11 flex-row items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 active:border-[#087f8c] disabled:opacity-50"
+                        disabled={historyActionsDisabled}
+                        onPress={() => void createConversation()}
+                      >
+                        <Plus size={17} color="#334155" />
+                        <Text className="shrink text-sm font-medium text-slate-700">
+                          Cuộc trò chuyện mới
+                        </Text>
+                      </Pressable>
+                    </View>
+
+                    <ScrollView
+                      className="flex-1"
+                      contentContainerClassName="gap-1 px-2 pb-3"
+                      showsVerticalScrollIndicator={false}
                     >
-                      <Text className="font-bold text-white">
-                        + Cuộc trò chuyện mới
+                      <Text className="px-2 pb-2 pt-1 text-xs text-slate-500">
+                        Các cuộc trò chuyện
                       </Text>
-                    </Pressable>
 
-                    <ScrollView showsVerticalScrollIndicator={false}>
-                      {conversations.map((conversation) => (
-                        <View
-                          key={conversation.id}
-                          ref={(ref) => {
-                            conversationRefs.current[conversation.id] = ref;
-                          }}
-                        >
-                          <Pressable
-                            className={`mb-2 rounded-xl px-3 py-3 ${
-                              conversation.id === activeId
-                                ? 'bg-[#dff1f2]'
-                                : 'bg-slate-50'
-                            }`}
-                            onPress={() => {
-                              setActiveId(conversation.id);
-                              closeSidebar();
-                            }}
-                            onLongPress={() => openConversationActions(conversation)}
-                          >
-                            <Text
-                              className={`font-semibold ${
-                                conversation.id === activeId
-                                  ? 'text-[#087f8c]'
-                                  : 'text-slate-700'
-                              }`}
-                              numberOfLines={2}
-                            >
-                              {conversation.title}
-                            </Text>
-
-                            <Text className="mt-1 text-xs text-slate-400">
-                              Giữ để xem tùy chọn
-                            </Text>
-                          </Pressable>
+                      {loading ? (
+                        <View className="flex-row items-center gap-2 px-2 py-3">
+                          <ActivityIndicator size="small" color="#087f8c" />
+                          <Text className="text-xs text-slate-500">Đang tải...</Text>
                         </View>
-                      ))}
+                      ) : null}
+
+                      {!userId ? (
+                        <Text className="px-2 py-3 text-xs leading-5 text-slate-500">
+                          Vui lòng đăng nhập để xem lịch sử trò chuyện.
+                        </Text>
+                      ) : null}
+
+                      {conversationError ? (
+                        <ChatError message={conversationError} onDismiss={() => setConversationError('')} />
+                      ) : null}
+
+                      {userId && !loading && !conversationError && conversations.length === 0 ? (
+                        <Text className="px-2 py-3 text-xs leading-5 text-slate-500">
+                          Chưa có hội thoại. Hãy tạo cuộc trò chuyện mới.
+                        </Text>
+                      ) : null}
+
+                      {userId ? conversations.map((conversation) => {
+                        const isActive = conversation.id === activeId;
+
+                        return (
+                          <View
+                            key={conversation.id}
+                            ref={(ref) => {
+                              conversationRefs.current[conversation.id] = ref;
+                            }}
+                            collapsable={false}
+                            className={`flex-row items-center rounded-xl ${
+                              isActive ? 'bg-[#dff1f2]' : ''
+                            }`}
+                          >
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityState={{ selected: isActive }}
+                              className="min-h-12 min-w-0 flex-1 flex-row items-center gap-2 rounded-xl py-2 pl-2.5"
+                              onPress={() => {
+                                setMessageError(null);
+                                setActiveId(conversation.id);
+                                closeSidebar();
+                              }}
+                              onLongPress={
+                                historyActionsDisabled
+                                  ? undefined
+                                  : () => openConversationActions(conversation)
+                              }
+                            >
+                              <MessageSquare size={16} color={isActive ? '#087f8c' : '#475569'} />
+                              <Text
+                                className={`flex-1 text-xs ${
+                                  isActive ? 'font-semibold text-[#087f8c]' : 'text-slate-600'
+                                }`}
+                                numberOfLines={1}
+                              >
+                                {conversation.title}
+                              </Text>
+                            </Pressable>
+
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={'Tùy chọn hội thoại: ' + conversation.title}
+                              className="h-11 w-11 items-center justify-center rounded-lg active:bg-slate-200 disabled:opacity-50"
+                              disabled={historyActionsDisabled}
+                              onPress={() => openConversationActions(conversation)}
+                            >
+                              <MoreHorizontal size={18} color="#64748b" />
+                            </Pressable>
+                          </View>
+                        );
+                      }) : null}
                     </ScrollView>
+
+                    <View className="flex-row items-center gap-2 border-t border-slate-200 p-3">
+                      <Bot size={17} color="#64748b" />
+                      <Text className="text-xs text-slate-500">AI Product Assistant</Text>
+                    </View>
                   </Animated.View>
                 </View>
               ) : null}
@@ -1037,7 +1316,7 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
                           className="flex-row items-center gap-3 px-4 py-3.5 active:bg-slate-100"
                           onPress={() => setConversationAction('rename')}
                         >
-                          <Text className="text-lg text-slate-500">✎</Text>
+                          <Pencil size={15} color="#475569" />
                           <Text className="text-sm font-medium text-slate-700">
                             Đổi tên
                           </Text>
@@ -1049,7 +1328,7 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
                           className="flex-row items-center gap-3 px-4 py-3.5 active:bg-red-50"
                           onPress={() => setConversationAction('delete')}
                         >
-                          <Text className="text-lg text-red-500">⌫</Text>
+                          <Trash2 size={15} color="#dc2626" />
                           <Text className="text-sm font-medium text-red-600">
                             Xóa
                           </Text>
@@ -1071,9 +1350,14 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
                         autoFocus
                       />
 
+                      {dialogError ? (
+                        <ChatError message={dialogError} onDismiss={() => setDialogError('')} />
+                      ) : null}
+
                       <View className="mt-4 flex-row justify-end gap-2">
                         <Pressable
                           className="rounded-lg px-3 py-2"
+                          disabled={loading}
                           onPress={() => setConversationAction(null)}
                         >
                           <Text className="text-slate-500">Hủy</Text>
@@ -1081,6 +1365,7 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
 
                         <Pressable
                           className="rounded-lg bg-[#168b87] px-3 py-2"
+                          disabled={loading}
                           onPress={() => void renameConversation()}
                         >
                           <Text className="font-bold text-white">Lưu</Text>
@@ -1099,9 +1384,14 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
                         không thể hoàn tác.
                       </Text>
 
+                      {dialogError ? (
+                        <ChatError message={dialogError} onDismiss={() => setDialogError('')} />
+                      ) : null}
+
                       <View className="mt-4 flex-row justify-end gap-2">
                         <Pressable
                           className="rounded-lg px-3 py-2"
+                          disabled={loading}
                           onPress={() => setConversationAction(null)}
                         >
                           <Text className="text-slate-500">Hủy</Text>
@@ -1109,10 +1399,8 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
 
                         <Pressable
                           className="rounded-lg bg-red-600 px-3 py-2"
-                          onPress={() => {
-                            setConversationAction(null);
-                            void deleteConversation(actionConversationId);
-                          }}
+                          disabled={loading}
+                          onPress={() => void deleteConversation(actionConversationId)}
                         >
                           <Text className="font-bold text-white">Xóa</Text>
                         </Pressable>
@@ -1126,6 +1414,24 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
         </SafeChatArea>
       </Modal>
     </>
+  );
+}
+
+function ChatError({ message, onDismiss }: { message: string; onDismiss: () => void }) {
+  return (
+    <View className="flex-row items-center gap-2 rounded-xl bg-red-50 px-3 py-1">
+      <Text accessibilityRole="alert" className="flex-1 py-2 text-sm text-red-600">
+        {message}
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Đóng thông báo lỗi"
+        className="h-11 w-11 items-center justify-center"
+        onPress={onDismiss}
+      >
+        <Text className="text-lg text-red-600">×</Text>
+      </Pressable>
+    </View>
   );
 }
 
