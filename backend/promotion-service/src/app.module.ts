@@ -6,6 +6,7 @@ import { PrismaModule } from './prisma/prisma.module';
 import { DirectDiscountModule } from './promotion/direct_discount/direct_discount.module';
 import { CouponModule } from './promotion/coupon/coupon.module';
 import { PromotionListModule } from './promotion/promotion_list/promotion_list.module';
+import { PromotionListAdminModule } from './admin_session/promotion_list/promotion_list.module';
 
 @Module({
   imports: [
@@ -19,7 +20,10 @@ import { PromotionListModule } from './promotion/promotion_list/promotion_list.m
     PrismaModule,
     DirectDiscountModule,
     CouponModule,
-    PromotionListModule
+    PromotionListModule,
+
+    // ADMIN-SESSION
+    PromotionListAdminModule,
   ],
 
   controllers: [],
