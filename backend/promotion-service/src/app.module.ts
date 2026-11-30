@@ -9,6 +9,9 @@ import { PromotionListModule } from './promotion/promotion_list/promotion_list.m
 import { PromotionListAdminModule } from './admin_session/promotion_list/promotion_list.module';
 import { CreatePromotionModule } from './admin_session/create_promotion/create_promotion.module';
 import { UpdatePromotionModule } from './admin_session/update_promotion/update_promotion.module';
+import { AddPromotionSkusModule } from './admin_session/add_promotion_skus/add_promotion_skus.module';
+import { UpdatePromotionSkuModule } from './admin_session/update_promotion_sku/update_promotion_sku.module';
+import { DeletePromotionSkuModule } from './admin_session/delete_promotion_sku/delete_promotion_sku.module';
 
 @Module({
   imports: [
@@ -28,6 +31,9 @@ import { UpdatePromotionModule } from './admin_session/update_promotion/update_p
     PromotionListAdminModule,
     CreatePromotionModule,
     UpdatePromotionModule,
+    AddPromotionSkusModule,
+    UpdatePromotionSkuModule,
+    DeletePromotionSkuModule,
   ],
 
   controllers: [],

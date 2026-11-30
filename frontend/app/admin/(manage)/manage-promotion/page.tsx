@@ -115,6 +115,46 @@ type EditPromotionState = {
   fromDetail: boolean;
 };
 
+type AddSkuRow = {
+  id: number;
+  sku: string;
+  discountTypeId: number | "";
+  discountValue: string;
+};
+
+type AddPromotionSkusResponse = {
+  success: boolean;
+  message: string;
+  addedCount: number;
+  data: Promotion;
+};
+
+type EditSkuState = {
+  promotionId: number;
+  sku: PromotionSKU;
+  discountTypeId: number | "";
+  discountValue: string;
+};
+
+type UpdatePromotionSkuResponse = {
+  success: boolean;
+  message: string;
+  data: Promotion;
+};
+
+type DeleteSkuState = {
+  promotionId: number;
+  sku: PromotionSKU;
+};
+
+type DeletePromotionSkuResponse = {
+  success: boolean;
+  message: string;
+  deletedSkuId: number;
+  deletedSku: string;
+  data: Promotion;
+};
+
 type PromotionListResponse = {
   success: boolean;
   message: string;
@@ -131,6 +171,13 @@ const PROMOTION_TYPE_OPTIONS = [
   { id: 1, label: "Giảm giá trực tiếp" },
   { id: 2, label: "Mã giảm giá" },
 ] as const;
+
+// Master Data theo schema: 1 = PERCENTAGE, 2 = FIXED_AMOUNT.
+const DISCOUNT_TYPE_OPTIONS = [
+  { id: 1, label: "Giảm theo phần trăm (%)" },
+  { id: 2, label: "Giảm số tiền cố định (VND)" },
+] as const;
+const MAX_SKU_ROWS = 500;
 
 const INITIAL_CREATE_FORM: CreatePromotionForm = {
   promotion_name: "",
@@ -328,6 +375,40 @@ export default function ManagePromotionPage() {
   const editNameRef = useRef<HTMLInputElement>(null);
   const editTriggerRef = useRef<HTMLButtonElement | null>(null);
   const detailEditButtonRef = useRef<HTMLButtonElement>(null);
+
+  // ADD PROMOTION SKUS
+  const [addSkuPromotionId, setAddSkuPromotionId] = useState<number | null>(null);
+  const [skuRows, setSkuRows] = useState<AddSkuRow[]>([]);
+  const [addingSkus, setAddingSkus] = useState(false);
+  const [addSkuError, setAddSkuError] = useState("");
+  const addingSkusRef = useRef(false);
+  const nextSkuRowId = useRef(1);
+  const addSkuDialogRef = useRef<HTMLDivElement>(null);
+  const addSkuButtonRef = useRef<HTMLButtonElement>(null);
+  const firstSkuInputRef = useRef<HTMLInputElement>(null);
+
+  // UPDATE PROMOTION SKU
+  const [editSkuState, setEditSkuState] = useState<EditSkuState | null>(null);
+  const [updatingSku, setUpdatingSku] = useState(false);
+  const [updateSkuError, setUpdateSkuError] = useState("");
+  const updatingSkuRef = useRef(false);
+  const editSkuDialogRef = useRef<HTMLDivElement>(null);
+  const editSkuTypeRef = useRef<HTMLSelectElement>(null);
+  const restoreSkuFocusRef = useRef<number | null>(null);
+  const detailBodyRef = useRef<HTMLDivElement>(null);
+  const detailScrollRef = useRef(0);
+  const editingSkuId = editSkuState?.sku.promotion_sku_id ?? null;
+
+  // DELETE PROMOTION SKU
+  const [deleteSkuState, setDeleteSkuState] = useState<DeleteSkuState | null>(null);
+  const [deletingSku, setDeletingSku] = useState(false);
+  const [deleteSkuError, setDeleteSkuError] = useState("");
+  const [deleteSkuNeedsRefresh, setDeleteSkuNeedsRefresh] = useState(false);
+  const deletingSkuRef = useRef(false);
+  const deleteSkuDialogRef = useRef<HTMLDivElement>(null);
+  const deleteSkuCancelRef = useRef<HTMLButtonElement>(null);
+  const restoreDeleteSkuFocusRef = useRef<number | null>(null);
+  const deletingSkuId = deleteSkuState?.sku.promotion_sku_id ?? null;
 
   // ==========================================================
   // 4.2. FETCH PROMOTION LIST
@@ -560,7 +641,7 @@ export default function ManagePromotionPage() {
   // ==========================================================
 
   function handleRefresh() {
-    if (creatingRef.current || updatingRef.current || editState || showCreateModal) return;
+    if (creatingRef.current || updatingRef.current || addingSkusRef.current || updatingSkuRef.current || deletingSkuRef.current || editState || showCreateModal || addSkuPromotionId !== null || editSkuState || deleteSkuState) return;
     setCurrentPage(1);
     setReloadKey((previous) => previous + 1);
   }
@@ -812,6 +893,378 @@ export default function ManagePromotionPage() {
     }
   }
 
+  // ==========================================================
+  // ADD PROMOTION SKUS
+  // ==========================================================
+
+  function newSkuRow(): AddSkuRow {
+    return { id: nextSkuRowId.current++, sku: "", discountTypeId: "", discountValue: "" };
+  }
+
+  function handleOpenAddSkus(promotion: Promotion) {
+    if (loading || creatingRef.current || updatingRef.current || addingSkusRef.current ||
+        !canEditPromotion(promotion) || promotion.promotion_type.promotion_type_code !== "DIRECT_DISCOUNT") return;
+    setSelectedPromotionId(promotion.promotion_id);
+    setSkuRows([newSkuRow()]);
+    setAddSkuError("");
+    setSuccessMessage("");
+    setAddSkuPromotionId(promotion.promotion_id);
+  }
+
+  function handleCloseAddSkus() {
+    if (addingSkusRef.current) return;
+    setAddSkuPromotionId(null);
+    setSkuRows([]);
+    setAddSkuError("");
+  }
+
+  function handleAddSkuRow() {
+    if (addingSkusRef.current || skuRows.length >= MAX_SKU_ROWS) return;
+    const row = newSkuRow();
+    setSkuRows((previous) => previous.length < MAX_SKU_ROWS ? [...previous, row] : previous);
+    setAddSkuError("");
+  }
+
+  function handleRemoveSkuRow(id: number) {
+    if (addingSkusRef.current) return;
+    setSkuRows((previous) => previous.length > 1 ? previous.filter((row) => row.id !== id) : previous);
+    setAddSkuError("");
+  }
+
+  function updateSkuRow<K extends keyof Omit<AddSkuRow, "id">>(id: number, field: K, value: AddSkuRow[K]) {
+    if (addingSkusRef.current) return;
+    setSkuRows((previous) => previous.map((row) => row.id === id ? { ...row, [field]: value } : row));
+    setAddSkuError("");
+  }
+
+  async function handleAddPromotionSkus(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (addSkuPromotionId === null || addingSkusRef.current) return;
+    setAddSkuError("");
+
+    const promotion = promotions.find((item) => item.promotion_id === addSkuPromotionId);
+    if (!promotion || !canEditPromotion(promotion) || promotion.promotion_type.promotion_type_code !== "DIRECT_DISCOUNT") {
+      setAddSkuError("Chương trình không còn cho phép thêm SKU. Vui lòng đóng modal và làm mới dữ liệu.");
+      return;
+    }
+    if (skuRows.length < 1 || skuRows.length > MAX_SKU_ROWS) {
+      setAddSkuError("Danh sách phải chứa từ 1 đến 500 SKU.");
+      return;
+    }
+
+    const existing = new Set((promotion.promotion_skus ?? []).map((item) => item.promotion_sku_sku));
+    const seen = new Set<string>();
+    const skus: {
+      promotion_sku_sku: string;
+      promotion_sku_discount_value: number;
+      promotion_sku_promotion_discount_type_id: number;
+    }[] = [];
+
+    for (const [index, row] of skuRows.entries()) {
+      const sku = row.sku.trim();
+      const typeId = row.discountTypeId;
+      const raw = row.discountValue.trim();
+      const value = Number(raw);
+      const prefix = `Dòng ${index + 1}: `;
+      if (!sku) { setAddSkuError(prefix + "Vui lòng nhập SKU."); return; }
+      if (seen.has(sku)) { setAddSkuError(prefix + `SKU ${sku} bị trùng trong danh sách.`); return; }
+      if (existing.has(sku)) { setAddSkuError(prefix + `SKU ${sku} đã tồn tại trong chương trình.`); return; }
+      if (typeof typeId !== "number" || !DISCOUNT_TYPE_OPTIONS.some((type) => type.id === typeId)) {
+        setAddSkuError(prefix + "Vui lòng chọn loại giảm giá."); return;
+      }
+      if (!/^\d+(?:\.\d{1,2})?$/.test(raw) || !Number.isFinite(value) || value <= 0 || value > 9999999999999.99) {
+        setAddSkuError(prefix + "Mức giảm phải lớn hơn 0, tối đa 9.999.999.999.999,99 và có không quá 2 chữ số thập phân."); return;
+      }
+      if (typeId === 1 && value > 100) { setAddSkuError(prefix + "Mức giảm phần trăm không được vượt quá 100%."); return; }
+      seen.add(sku);
+      skus.push({
+        promotion_sku_sku: sku,
+        promotion_sku_discount_value: value,
+        promotion_sku_promotion_discount_type_id: typeId,
+      });
+    }
+
+    addingSkusRef.current = true;
+    setAddingSkus(true);
+    try {
+      const response: AddPromotionSkusResponse = await adminPromotionService.addPromotionSkus(addSkuPromotionId, { skus });
+      if (response?.success !== true || response.data?.promotion_id !== addSkuPromotionId ||
+          !Array.isArray(response.data.promotion_skus) || !Array.isArray(response.data.promotion_coupons) || !response.data._count) {
+        throw new Error(response?.success === true
+          ? "Backend báo đã thêm SKU nhưng dữ liệu trả về không đầy đủ. Hãy đóng modal và làm mới danh sách trước khi thử lại."
+          : response?.message || "Không nhận được dữ liệu chương trình sau khi thêm SKU.");
+      }
+
+      // Thay thế đúng Promotion bằng dữ liệu Backend trả về.
+      // selectedPromotion, selectedSkus và statistics tự cập nhật từ state này.
+      const updatedPromotion = response.data;
+      setPromotions((previous) => previous.map((item) => item.promotion_id === addSkuPromotionId ? updatedPromotion : item));
+      setAddSkuPromotionId(null);
+      setSkuRows([]);
+      setSuccessMessage(response.message || `Thêm thành công ${response.addedCount ?? skus.length} SKU.`);
+    } catch (error) {
+      const data = (error as { response?: { data?: Record<string, unknown> } } | null)?.response?.data;
+      const details = ["notFoundSkus", "duplicateSkus", "existingSkus"].flatMap((key) => {
+        const value = data?.[key];
+        return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+      });
+      const message = getErrorMessage(error, "Không thể thêm SKU vào chương trình khuyến mãi.");
+      setAddSkuError(details.length ? `${message} SKU: ${details.join(", ")}` : message);
+    } finally {
+      addingSkusRef.current = false;
+      setAddingSkus(false);
+    }
+  }
+
+  useEffect(() => {
+    if (addSkuPromotionId === null) return;
+    firstSkuInputRef.current?.focus();
+    return () => { addSkuButtonRef.current?.focus(); };
+  }, [addSkuPromotionId]);
+
+  // ==========================================================
+  // UPDATE PROMOTION SKU
+  // ==========================================================
+
+  function handleOpenEditSku(promotion: Promotion, sku: PromotionSKU) {
+    if (loading || creatingRef.current || updatingRef.current ||
+        addingSkusRef.current || updatingSkuRef.current || showCreateModal ||
+        editState || addSkuPromotionId !== null || editSkuState || deleteSkuState || deletingSkuRef.current ||
+        !canEditPromotion(promotion) ||
+        promotion.promotion_type.promotion_type_code !== "DIRECT_DISCOUNT" ||
+        sku.promotion_sku_promotion_id !== promotion.promotion_id) return;
+
+    detailScrollRef.current = detailBodyRef.current?.scrollTop ?? 0;
+    restoreSkuFocusRef.current = sku.promotion_sku_id;
+    setSelectedPromotionId(promotion.promotion_id);
+    setEditSkuState({
+      promotionId: promotion.promotion_id,
+      sku,
+      discountTypeId: sku.promotion_sku_promotion_discount_type_id,
+      discountValue: String(sku.promotion_sku_discount_value),
+    });
+    setUpdateSkuError("");
+    setSuccessMessage("");
+  }
+
+  function handleCloseEditSku() {
+    if (updatingSkuRef.current) return;
+    setEditSkuState(null);
+    setUpdateSkuError("");
+  }
+
+  async function handleUpdatePromotionSku(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editSkuState || updatingSkuRef.current) return;
+    setUpdateSkuError("");
+
+    const { promotionId, sku, discountTypeId, discountValue } = editSkuState;
+    const promotion = promotions.find((item) => item.promotion_id === promotionId);
+    const currentSku = promotion?.promotion_skus?.find(
+      (item) => item.promotion_sku_id === sku.promotion_sku_id,
+    );
+
+    if (!promotion || !currentSku || !canEditPromotion(promotion) ||
+        promotion.promotion_type.promotion_type_code !== "DIRECT_DISCOUNT") {
+      setUpdateSkuError("SKU hoặc chương trình không còn cho phép chỉnh sửa. Vui lòng làm mới dữ liệu.");
+      return;
+    }
+
+    if (typeof discountTypeId !== "number" ||
+        !DISCOUNT_TYPE_OPTIONS.some((type) => type.id === discountTypeId)) {
+      setUpdateSkuError("Vui lòng chọn loại giảm giá hợp lệ.");
+      return;
+    }
+
+    const raw = discountValue.trim();
+    const value = Number(raw);
+    if (!/^\d+(?:\.\d{1,2})?$/.test(raw) || !Number.isFinite(value) ||
+        value <= 0 || value > 9999999999999.99) {
+      setUpdateSkuError("Mức giảm phải lớn hơn 0, tối đa 9.999.999.999.999,99 và có không quá 2 chữ số thập phân.");
+      return;
+    }
+    if (discountTypeId === 1 && value > 100) {
+      setUpdateSkuError("Mức giảm phần trăm không được vượt quá 100%.");
+      return;
+    }
+    if (discountTypeId === sku.promotion_sku_promotion_discount_type_id &&
+        value === Number(sku.promotion_sku_discount_value)) {
+      setUpdateSkuError("Bạn chưa thay đổi thông tin giảm giá nào.");
+      return;
+    }
+
+    updatingSkuRef.current = true;
+    setUpdatingSku(true);
+    try {
+      // Gửi cả loại và mức giảm để hai giá trị luôn nhất quán.
+      // skuId là promotion_sku_id, không phải mã SKU sản phẩm.
+      const response: UpdatePromotionSkuResponse =
+        await adminPromotionService.updatePromotionSku(sku.promotion_sku_id, {
+          promotion_sku_discount_value: value,
+          promotion_sku_promotion_discount_type_id: discountTypeId,
+        });
+
+      if (response?.success !== true) {
+        throw new Error(response?.message || "Không thể cập nhật SKU khuyến mãi.");
+      }
+      const updatedPromotion = response.data;
+      if (updatedPromotion?.promotion_id !== promotionId ||
+          !Array.isArray(updatedPromotion.promotion_skus) ||
+          !Array.isArray(updatedPromotion.promotion_coupons) ||
+          !updatedPromotion._count || !updatedPromotion.promotion_type ||
+          !updatedPromotion.promotion_status ||
+          !updatedPromotion.promotion_skus.some((item) => item.promotion_sku_id === sku.promotion_sku_id)) {
+        throw new Error("Backend báo cập nhật thành công nhưng dữ liệu trả về không đầy đủ. Vui lòng quay lại và làm mới danh sách trước khi thử lại.");
+      }
+
+      // Đồng bộ danh sách và modal chi tiết từ response, không reload trang.
+      setPromotions((previous) => previous.map((item) =>
+        item.promotion_id === promotionId ? updatedPromotion : item,
+      ));
+      setEditSkuState(null);
+      setSuccessMessage(response.message || "Cập nhật SKU khuyến mãi thành công.");
+    } catch (error) {
+      setUpdateSkuError(getErrorMessage(error, "Không thể cập nhật SKU khuyến mãi."));
+    } finally {
+      updatingSkuRef.current = false;
+      setUpdatingSku(false);
+    }
+  }
+
+  // Focus modal sửa SKU, khi đóng khôi phục vị trí cuộn và focus dòng SKU.
+  useEffect(() => {
+    if (editingSkuId !== null) {
+      editSkuTypeRef.current?.focus();
+      return;
+    }
+    if (restoreSkuFocusRef.current !== null && selectedPromotionId !== null) {
+      const skuId = restoreSkuFocusRef.current;
+      restoreSkuFocusRef.current = null;
+      if (detailBodyRef.current) detailBodyRef.current.scrollTop = detailScrollRef.current;
+      const trigger = document.getElementById(`edit-promotion-sku-${skuId}`);
+      (trigger ?? addSkuButtonRef.current ?? document.getElementById("close-promotion-detail"))?.focus({ preventScroll: true });
+    }
+  }, [editingSkuId, selectedPromotionId]);
+
+  // ==========================================================
+  // DELETE PROMOTION SKU
+  // ==========================================================
+
+  function handleOpenDeleteSku(promotion: Promotion, sku: PromotionSKU) {
+    if (loading || creatingRef.current || updatingRef.current ||
+        addingSkusRef.current || updatingSkuRef.current || deletingSkuRef.current ||
+        showCreateModal || editState || addSkuPromotionId !== null || editSkuState || deleteSkuState ||
+        !canEditPromotion(promotion) ||
+        promotion.promotion_type.promotion_type_code !== "DIRECT_DISCOUNT" ||
+        sku.promotion_sku_promotion_id !== promotion.promotion_id) return;
+
+    detailScrollRef.current = detailBodyRef.current?.scrollTop ?? 0;
+    restoreDeleteSkuFocusRef.current = sku.promotion_sku_id;
+    setSelectedPromotionId(promotion.promotion_id);
+    setDeleteSkuState({ promotionId: promotion.promotion_id, sku });
+    setDeleteSkuError("");
+    setDeleteSkuNeedsRefresh(false);
+    setSuccessMessage("");
+  }
+
+  function handleCloseDeleteSku() {
+    if (deletingSkuRef.current) return;
+    if (deleteSkuNeedsRefresh) {
+      setSelectedPromotionId(null);
+      restoreDeleteSkuFocusRef.current = null;
+      setLoading(true);
+      setReloadKey((previous) => previous + 1);
+    }
+    setDeleteSkuState(null);
+    setDeleteSkuError("");
+    setDeleteSkuNeedsRefresh(false);
+  }
+
+  function handleRefreshAfterDeleteSku() {
+    if (deletingSkuRef.current) return;
+    handleCloseDeleteSku();
+  }
+
+  async function handleDeletePromotionSku(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!deleteSkuState || deletingSkuRef.current || deleteSkuNeedsRefresh) return;
+    setDeleteSkuError("");
+
+    const { promotionId, sku } = deleteSkuState;
+    const skuId = sku.promotion_sku_id;
+    const promotion = promotions.find((item) => item.promotion_id === promotionId);
+    const currentSku = promotion?.promotion_skus?.find((item) => item.promotion_sku_id === skuId);
+
+    if (!promotion || !currentSku || !canEditPromotion(promotion) ||
+        promotion.promotion_type.promotion_type_code !== "DIRECT_DISCOUNT") {
+      setDeleteSkuError("SKU hoặc chương trình không còn cho phép xóa. Vui lòng làm mới dữ liệu.");
+      setDeleteSkuNeedsRefresh(true);
+      return;
+    }
+
+    deletingSkuRef.current = true;
+    setDeletingSku(true);
+    try {
+      // Chỉ gửi promotion_sku_id, không gửi mã SKU hoặc Request Body.
+      const response: DeletePromotionSkuResponse =
+        await adminPromotionService.deletePromotionSku(skuId);
+
+      if (response?.success !== true) {
+        throw new Error(response?.message || "Không thể xóa SKU khuyến mãi.");
+      }
+
+      const updatedPromotion = response.data;
+      if (response.deletedSkuId !== skuId ||
+          updatedPromotion?.promotion_id !== promotionId ||
+          !Array.isArray(updatedPromotion.promotion_skus) ||
+          !Array.isArray(updatedPromotion.promotion_coupons) ||
+          !updatedPromotion._count || !updatedPromotion.promotion_type ||
+          !updatedPromotion.promotion_status ||
+          updatedPromotion.promotion_skus.some((item) => item.promotion_sku_id === skuId) ||
+          updatedPromotion._count.promotion_skus !== updatedPromotion.promotion_skus.length) {
+        // Không gửi DELETE lần nữa khi Backend đã báo thành công.
+        setDeleteSkuNeedsRefresh(true);
+        setDeleteSkuError("Backend báo xóa thành công nhưng dữ liệu trả về không đầy đủ. Vui lòng làm mới danh sách để đồng bộ dữ liệu.");
+        return;
+      }
+
+      // Đồng bộ cả bảng chương trình, danh sách SKU và số lượng từ response.
+      // selectedPromotion được suy ra từ promotions, không cần reload trang.
+      setPromotions((previous) => previous.map((item) =>
+        item.promotion_id === promotionId ? updatedPromotion : item,
+      ));
+      setDeleteSkuState(null);
+      setDeleteSkuError("");
+      setSuccessMessage(response.message || `Xóa SKU ${sku.promotion_sku_sku} thành công.`);
+    } catch (error) {
+      const status = (error as { response?: { status?: number } } | null)?.response?.status;
+      setDeleteSkuError(getErrorMessage(error, "Không thể xóa SKU khuyến mãi."));
+      // 404/409 hoặc mất kết nối: dữ liệu có thể đã thay đổi, kiểm tra lại trước khi thử.
+      if (status === 404 || status === 409 || status === undefined || status >= 500) {
+        setDeleteSkuNeedsRefresh(true);
+      }
+    } finally {
+      deletingSkuRef.current = false;
+      setDeletingSku(false);
+    }
+  }
+
+  // Focus vào nút Quay lại để tránh vô tình xác nhận xóa.
+  // Khi đóng modal, khôi phục vị trí cuộn và focus về chi tiết.
+  useEffect(() => {
+    if (deletingSkuId !== null) {
+      deleteSkuCancelRef.current?.focus();
+      return;
+    }
+    if (restoreDeleteSkuFocusRef.current !== null && selectedPromotionId !== null) {
+      const skuId = restoreDeleteSkuFocusRef.current;
+      restoreDeleteSkuFocusRef.current = null;
+      if (detailBodyRef.current) detailBodyRef.current.scrollTop = detailScrollRef.current;
+      const trigger = document.getElementById(`delete-promotion-sku-${skuId}`);
+      (trigger ?? addSkuButtonRef.current ?? document.getElementById("close-promotion-detail"))?.focus({ preventScroll: true });
+    }
+  }, [deletingSkuId, selectedPromotionId]);
+
   // TỰ ĐỘNG ẨN THÔNG BÁO THÀNH CÔNG
   useEffect(() => {
     if (!successMessage) return;
@@ -845,11 +1298,34 @@ export default function ManagePromotionPage() {
 
   // CLOSE MODALS WITH ESC / LOCK BODY SCROLL
   useEffect(() => {
-    if (selectedPromotionId === null && !showCreateModal && !editState) return;
+    if (selectedPromotionId === null && !showCreateModal && !editState && addSkuPromotionId === null && editingSkuId === null && deletingSkuId === null) return;
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
-        if (editState) {
+        if (deletingSkuId !== null) {
+          if (!deletingSkuRef.current) {
+            if (deleteSkuNeedsRefresh) {
+              setSelectedPromotionId(null);
+              restoreDeleteSkuFocusRef.current = null;
+              setLoading(true);
+              setReloadKey((previous) => previous + 1);
+            }
+            setDeleteSkuState(null);
+            setDeleteSkuError("");
+            setDeleteSkuNeedsRefresh(false);
+          }
+        } else if (editingSkuId !== null) {
+          if (!updatingSkuRef.current) {
+            setEditSkuState(null);
+            setUpdateSkuError("");
+          }
+        } else if (addSkuPromotionId !== null) {
+          if (!addingSkusRef.current) {
+            setAddSkuPromotionId(null);
+            setSkuRows([]);
+            setAddSkuError("");
+          }
+        } else if (editState) {
           if (!updatingRef.current) {
             setEditState(null);
             setEditForm(null);
@@ -866,7 +1342,7 @@ export default function ManagePromotionPage() {
       }
 
       // Giữ Tab focus bên trong modal tạo hoặc chỉnh sửa chương trình.
-      const dialog = editState ? editDialogRef.current : showCreateModal ? createDialogRef.current : null;
+      const dialog = deletingSkuId !== null ? deleteSkuDialogRef.current : editingSkuId !== null ? editSkuDialogRef.current : addSkuPromotionId !== null ? addSkuDialogRef.current : editState ? editDialogRef.current : showCreateModal ? createDialogRef.current : null;
       if (event.key === "Tab" && dialog) {
         const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(
           'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]',
@@ -897,7 +1373,7 @@ export default function ManagePromotionPage() {
       window.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = previousOverflow;
     };
-  }, [selectedPromotionId, showCreateModal, editState]);
+  }, [selectedPromotionId, showCreateModal, editState, addSkuPromotionId, editingSkuId, deletingSkuId, deleteSkuNeedsRefresh]);
 
   // ==========================================================
   // 5. RENDER
@@ -1817,6 +2293,247 @@ export default function ManagePromotionPage() {
         </div>
       )}
 
+      {/* ==================================================
+          ADD PROMOTION SKUS MODAL
+      ================================================== */}
+      {addSkuPromotionId !== null && selectedPromotion && (
+        <div onClick={handleCloseAddSkus} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div ref={addSkuDialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="add-skus-title"
+            onClick={(event) => event.stopPropagation()}
+            className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-6 py-5">
+              <div className="min-w-0">
+                <h2 id="add-skus-title" className="text-xl font-bold text-slate-900">Thêm SKU khuyến mãi</h2>
+                <p className="mt-1 break-words text-sm text-slate-500">#{selectedPromotion.promotion_id} — {selectedPromotion.promotion_name}</p>
+              </div>
+              <button type="button" aria-label="Đóng modal thêm SKU" disabled={addingSkus} onClick={handleCloseAddSkus}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-2xl text-slate-500 hover:bg-slate-100 disabled:opacity-40">×</button>
+            </div>
+            <form onSubmit={handleAddPromotionSkus} noValidate aria-busy={addingSkus} className="flex min-h-0 flex-1 flex-col">
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-6">
+                <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-800">
+                  Nhập mã SKU chính xác trong Product Service. Mỗi SKU có loại và mức giảm riêng. Có thể thêm tối đa 500 SKU mỗi lần; nếu một SKU không hợp lệ, toàn bộ yêu cầu sẽ bị từ chối.
+                </div>
+                {addSkuError && (
+                  <div role="alert" className="break-words rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">{addSkuError}</div>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-semibold text-slate-900">Danh sách SKU cần thêm</h3>
+                    <p className="mt-1 text-xs text-slate-500">{skuRows.length}/{MAX_SKU_ROWS} dòng · {selectedPromotion._count.promotion_skus} SKU đã có</p>
+                  </div>
+                  <button type="button" onClick={handleAddSkuRow} disabled={addingSkus || skuRows.length >= MAX_SKU_ROWS}
+                    className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50">+ Thêm dòng</button>
+                </div>
+                <fieldset disabled={addingSkus} className="min-w-0 space-y-3 disabled:opacity-70">
+                  {skuRows.map((row, index) => (
+                    <div key={row.id} className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2 lg:grid-cols-[32px_minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-end">
+                      <span className="pb-2 text-sm font-semibold text-slate-500">#{index + 1}</span>
+                      <div className="min-w-0">
+                        <label htmlFor={`sku-code-${row.id}`} className="mb-2 block text-xs font-semibold text-slate-700">Mã SKU *</label>
+                        <input ref={index === 0 ? firstSkuInputRef : undefined} id={`sku-code-${row.id}`} type="text" required
+                          value={row.sku} onChange={(event) => updateSkuRow(row.id, "sku", event.target.value)} placeholder="Nhập mã SKU"
+                          className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 font-mono text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+                      </div>
+                      <div className="min-w-0">
+                        <label htmlFor={`sku-type-${row.id}`} className="mb-2 block text-xs font-semibold text-slate-700">Loại giảm giá *</label>
+                        <select id={`sku-type-${row.id}`} required value={row.discountTypeId}
+                          onChange={(event) => updateSkuRow(row.id, "discountTypeId", event.target.value === "" ? "" : Number(event.target.value))}
+                          className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100">
+                          <option value="">Chọn loại giảm</option>
+                          {DISCOUNT_TYPE_OPTIONS.map((type) => <option key={type.id} value={type.id}>{type.label}</option>)}
+                        </select>
+                      </div>
+                      <div className="min-w-0">
+                        <label htmlFor={`sku-value-${row.id}`} className="mb-2 block text-xs font-semibold text-slate-700">Mức giảm {row.discountTypeId === 1 ? "(%)" : row.discountTypeId === 2 ? "(VND)" : ""} *</label>
+                        <input id={`sku-value-${row.id}`} type="number" inputMode="decimal" step="0.01" min="0.01" max={row.discountTypeId === 1 ? 100 : 9999999999999.99} required
+                          value={row.discountValue} onChange={(event) => updateSkuRow(row.id, "discountValue", event.target.value)}
+                          placeholder={row.discountTypeId === 1 ? "10" : "2000000"}
+                          className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+                      </div>
+                      <button type="button" aria-label={`Xóa dòng ${index + 1}`} disabled={skuRows.length === 1 || addingSkus} onClick={() => handleRemoveSkuRow(row.id)}
+                        className="h-11 rounded-lg border border-red-200 bg-white px-3 text-sm font-medium text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40">Xóa dòng</button>
+                    </div>
+                  ))}
+                </fieldset>
+                <button type="button" onClick={handleAddSkuRow} disabled={addingSkus || skuRows.length >= MAX_SKU_ROWS}
+                  className="w-full rounded-lg border border-dashed border-slate-300 py-3 text-sm font-semibold text-blue-600 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50">+ Thêm một SKU khác</button>
+                <p className="text-xs leading-5 text-slate-500">Giảm phần trăm: lớn hơn 0 và tối đa 100%. Giảm cố định: nhập số tiền VND lớn hơn 0, không nhập dấu phân cách hàng nghìn.</p>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4">
+                <button type="button" onClick={handleCloseAddSkus} disabled={addingSkus}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50">Quay lại chi tiết</button>
+                <button type="submit" disabled={addingSkus}
+                  className="flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">
+                  {addingSkus && <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />}
+                  {addingSkus ? "Đang kiểm tra và thêm SKU..." : `Thêm ${skuRows.length} SKU`}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================
+          UPDATE PROMOTION SKU MODAL
+      ================================================== */}
+      {editSkuState && selectedPromotion && (
+        <div onClick={handleCloseEditSku} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div ref={editSkuDialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="edit-sku-title"
+            onClick={(event) => event.stopPropagation()}
+            className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-6 py-5">
+              <div className="min-w-0">
+                <h2 id="edit-sku-title" className="text-xl font-bold text-slate-900">Chỉnh sửa SKU khuyến mãi</h2>
+                <p className="mt-1 break-words text-sm text-slate-500">#{selectedPromotion.promotion_id} — {selectedPromotion.promotion_name}</p>
+              </div>
+              <button type="button" aria-label="Đóng modal sửa SKU" disabled={updatingSku} onClick={handleCloseEditSku}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-2xl text-slate-500 hover:bg-slate-100 disabled:opacity-40">×</button>
+            </div>
+
+            <form onSubmit={handleUpdatePromotionSku} noValidate aria-busy={updatingSku} className="flex min-h-0 flex-1 flex-col">
+              <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-6">
+                {updateSkuError && (
+                  <div role="alert" className="break-words rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">{updateSkuError}</div>
+                )}
+                <fieldset disabled={updatingSku} className="min-w-0 space-y-5 disabled:opacity-70">
+                  <div>
+                    <label htmlFor="edit-sku-code" className="mb-2 block text-sm font-semibold text-slate-700">Mã SKU</label>
+                    <input id="edit-sku-code" type="text" value={editSkuState.sku.promotion_sku_sku} readOnly
+                      className="h-11 w-full rounded-lg border border-slate-200 bg-slate-100 px-3 font-mono text-sm text-slate-600" />
+                    <p className="mt-2 text-xs text-slate-500">Không được thay đổi mã SKU hoặc chương trình khuyến mãi.</p>
+                  </div>
+                  <div>
+                    <label htmlFor="edit-sku-type" className="mb-2 block text-sm font-semibold text-slate-700">Loại giảm giá *</label>
+                    <select ref={editSkuTypeRef} id="edit-sku-type" required value={editSkuState.discountTypeId}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setEditSkuState((previous) => previous ? { ...previous, discountTypeId: value === "" ? "" : Number(value) } : previous);
+                        setUpdateSkuError("");
+                      }}
+                      className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100">
+                      <option value="">Chọn loại giảm giá</option>
+                      {DISCOUNT_TYPE_OPTIONS.map((type) => <option key={type.id} value={type.id}>{type.label}</option>)}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="edit-sku-value" className="mb-2 block text-sm font-semibold text-slate-700">Mức giảm {editSkuState.discountTypeId === 1 ? "(%)" : editSkuState.discountTypeId === 2 ? "(VND)" : ""} *</label>
+                    <input id="edit-sku-value" type="number" inputMode="decimal" step="0.01" min="0.01"
+                      max={editSkuState.discountTypeId === 1 ? 100 : 9999999999999.99} required value={editSkuState.discountValue}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setEditSkuState((previous) => previous ? { ...previous, discountValue: value } : previous);
+                        setUpdateSkuError("");
+                      }}
+                      className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+                    <p className="mt-2 text-xs text-slate-500">{editSkuState.discountTypeId === 1 ? "Nhập giá trị lớn hơn 0 và không vượt quá 100%." : "Nhập số tiền lớn hơn 0, không dùng dấu phân cách hàng nghìn."}</p>
+                  </div>
+                </fieldset>
+
+                <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
+                  <div>
+                    <p className="text-xs font-medium text-slate-500">Mức giảm hiện tại</p>
+                    <p className="mt-2 break-words text-lg font-bold text-slate-700">{formatDiscountValue(editSkuState.sku.promotion_sku_discount_value, editSkuState.sku.promotion_discount_type.promotion_discount_type_code)}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium text-slate-500">Mức giảm sau cập nhật</p>
+                    {editSkuState.discountTypeId !== "" && DISCOUNT_TYPE_OPTIONS.some((type) => type.id === editSkuState.discountTypeId) && /^\d+(?:\.\d{1,2})?$/.test(editSkuState.discountValue.trim()) && Number(editSkuState.discountValue) > 0 && Number(editSkuState.discountValue) <= (editSkuState.discountTypeId === 1 ? 100 : 9999999999999.99) ? (
+                      <p className="mt-2 break-words text-lg font-bold text-emerald-700">{formatDiscountValue(editSkuState.discountValue, editSkuState.discountTypeId === 1 ? "PERCENTAGE" : "FIXED_AMOUNT")}</p>
+                    ) : (
+                      <p className="mt-2 text-sm font-medium text-red-600">Mức giảm chưa hợp lệ</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4">
+                <button type="button" onClick={handleCloseEditSku} disabled={updatingSku}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50">Quay lại chi tiết</button>
+                <button type="submit" disabled={updatingSku}
+                  className="flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60">
+                  {updatingSku && <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />}
+                  {updatingSku ? "Đang cập nhật..." : "Lưu thay đổi"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================
+          DELETE PROMOTION SKU MODAL
+      ================================================== */}
+      {deleteSkuState && selectedPromotion && (
+        <div onClick={handleCloseDeleteSku} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div ref={deleteSkuDialogRef} tabIndex={-1} role="alertdialog" aria-modal="true"
+            aria-labelledby="delete-sku-title" aria-describedby="delete-sku-description"
+            onClick={(event) => event.stopPropagation()}
+            className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-6 py-5">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-600">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} className="h-5 w-5">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 6h18M9 6V4h6v2M5 6l1 14h12l1-14M10 10v6m4-6v6" />
+                  </svg>
+                </div>
+                <div className="min-w-0">
+                  <h2 id="delete-sku-title" className="text-xl font-bold text-slate-900">Xác nhận xóa SKU</h2>
+                  <p className="mt-1 break-words text-sm text-slate-500">#{selectedPromotion.promotion_id} — {selectedPromotion.promotion_name}</p>
+                </div>
+              </div>
+              <button type="button" aria-label="Đóng modal xóa SKU" disabled={deletingSku} onClick={handleCloseDeleteSku}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-2xl text-slate-500 hover:bg-slate-100 disabled:opacity-40">×</button>
+            </div>
+
+            <form onSubmit={handleDeletePromotionSku} aria-busy={deletingSku} className="flex min-h-0 flex-1 flex-col">
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-6">
+                <p id="delete-sku-description" className="text-sm leading-6 text-slate-700">
+                  Bạn có chắc chắn muốn xóa SKU sau khỏi chương trình khuyến mãi không?
+                </p>
+                <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                  <div>
+                    <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Mã SKU</p>
+                    <p className="mt-1 break-all font-mono text-sm font-bold text-slate-900">{deleteSkuState.sku.promotion_sku_sku}</p>
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <p className="text-xs font-medium text-slate-500">Loại giảm giá</p>
+                      <p className="mt-1 text-sm font-semibold text-slate-700">{deleteSkuState.sku.promotion_discount_type.promotion_discount_type_name}</p>
+                    </div>
+                    <div>
+                      <p className="text-xs font-medium text-slate-500">Mức giảm hiện tại</p>
+                      <p className="mt-1 break-words text-sm font-bold text-emerald-700">{formatDiscountValue(deleteSkuState.sku.promotion_sku_discount_value, deleteSkuState.sku.promotion_discount_type.promotion_discount_type_code)}</p>
+                    </div>
+                  </div>
+                </div>
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm leading-6 text-amber-800">
+                  Thao tác chỉ xóa SKU khỏi chương trình khuyến mãi, không xóa sản phẩm khỏi hệ thống.
+                  {selectedPromotion._count.promotion_skus === 1 && (
+                    <p className="mt-1 font-medium">Đây là SKU cuối cùng. Sau khi xóa, chương trình sẽ không còn SKU áp dụng.</p>
+                  )}
+                </div>
+                {deleteSkuError && (
+                  <div role="alert" className="break-words rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">{deleteSkuError}</div>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4">
+                <button ref={deleteSkuCancelRef} type="button" onClick={handleCloseDeleteSku} disabled={deletingSku}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50">{deleteSkuNeedsRefresh ? "Đóng" : "Quay lại chi tiết"}</button>
+                {deleteSkuNeedsRefresh ? (
+                  <button type="button" onClick={handleRefreshAfterDeleteSku} disabled={deletingSku}
+                    className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">Làm mới dữ liệu</button>
+                ) : (
+                  <button type="submit" disabled={deletingSku}
+                    className="flex items-center justify-center gap-2 rounded-lg bg-red-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60">
+                    {deletingSku && <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />}
+                    {deletingSku ? "Đang xóa..." : "Xác nhận xóa"}
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* SUCCESS TOAST */}
       {successMessage && (
         <div role="status" className="fixed right-4 top-4 z-[60] flex max-w-[calc(100%-2rem)] items-start gap-3 rounded-xl border border-emerald-200 bg-white p-4 shadow-xl sm:max-w-md">
@@ -1833,7 +2550,7 @@ export default function ManagePromotionPage() {
           7. PROMOTION DETAIL MODAL
       ================================================== */}
 
-      {selectedPromotion && !editState && (
+      {selectedPromotion && !editState && addSkuPromotionId === null && !editSkuState && !deleteSkuState && (
         <div
           onClick={handleCloseDetail}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
@@ -1865,6 +2582,7 @@ export default function ManagePromotionPage() {
 
               <button
                 type="button"
+                id="close-promotion-detail"
                 aria-label="Đóng chi tiết"
                 onClick={handleCloseDetail}
                 className="flex h-9 w-9 items-center justify-center rounded-lg text-2xl text-slate-500 transition hover:bg-slate-100"
@@ -1875,7 +2593,7 @@ export default function ManagePromotionPage() {
 
             {/* MODAL BODY */}
 
-            <div className="min-h-0 flex-1 space-y-6 overflow-y-auto p-6">
+            <div ref={detailBodyRef} className="min-h-0 flex-1 space-y-6 overflow-y-auto p-6">
 
               {/* PROMOTION INFORMATION */}
 
@@ -2017,14 +2735,17 @@ export default function ManagePromotionPage() {
                         {selectedPromotion._count.promotion_skus} SKU trong chương trình
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      disabled
-                      title="Chưa triển khai API thêm SKU"
-                      className="cursor-not-allowed rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white opacity-50"
-                    >
-                      + Thêm SKU
-                    </button>
+                    {canEditPromotion(selectedPromotion) && (
+                      <button
+                        ref={addSkuButtonRef}
+                        type="button"
+                        onClick={() => handleOpenAddSkus(selectedPromotion)}
+                        disabled={loading || addingSkus || selectedSkus === null}
+                        className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        + Thêm SKU
+                      </button>
+                    )}
                   </div>
 
                   {selectedSkus === null ? (
@@ -2038,13 +2759,16 @@ export default function ManagePromotionPage() {
                     </div>
                   ) : (
                     <div className="overflow-x-auto">
-                      <table className="w-full min-w-[640px] text-left text-sm">
+                      <table className="w-full min-w-[720px] text-left text-sm">
                         <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
                           <tr>
                             <th scope="col" className="px-5 py-3">STT</th>
                             <th scope="col" className="px-5 py-3">SKU</th>
                             <th scope="col" className="px-5 py-3">Loại giảm giá</th>
                             <th scope="col" className="px-5 py-3 text-right">Mức giảm</th>
+                            {canEditPromotion(selectedPromotion) && (
+                              <th scope="col" className="px-5 py-3 text-center">Thao tác</th>
+                            )}
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
@@ -2065,6 +2789,26 @@ export default function ManagePromotionPage() {
                                   sku.promotion_discount_type.promotion_discount_type_code,
                                 )}
                               </td>
+                              {canEditPromotion(selectedPromotion) && (
+                                <td className="whitespace-nowrap px-5 py-4 text-center">
+                                  <div className="flex items-center justify-center gap-2">
+                                    <button id={`edit-promotion-sku-${sku.promotion_sku_id}`} type="button"
+                                      aria-label={`Chỉnh sửa SKU ${sku.promotion_sku_sku}`}
+                                      onClick={() => handleOpenEditSku(selectedPromotion, sku)}
+                                      disabled={loading || updatingSku || deletingSku}
+                                      className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50">
+                                      Chỉnh sửa
+                                    </button>
+                                    <button id={`delete-promotion-sku-${sku.promotion_sku_id}`} type="button"
+                                      aria-label={`Xóa SKU ${sku.promotion_sku_sku}`}
+                                      onClick={() => handleOpenDeleteSku(selectedPromotion, sku)}
+                                      disabled={loading || updatingSku || deletingSku}
+                                      className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 transition hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50">
+                                      Xóa
+                                    </button>
+                                  </div>
+                                </td>
+                              )}
                             </tr>
                           ))}
                         </tbody>
