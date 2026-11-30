@@ -20,6 +20,7 @@ import {
   Warehouse,  
   Boxes,
   Store,
+  Tags,
 } from "lucide-react";
 
 const menuItems = [
@@ -86,6 +87,11 @@ const menuItems = [
         icon: Store,
       },
     ],
+  },
+  {
+    title: "Quản lý khuyến mãi",
+    href: "/admin/manage-promotion",
+    icon: Tags,
   },
 ];
 
