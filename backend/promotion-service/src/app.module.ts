@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import {ThrottlerGuard, ThrottlerModule} from '@nestjs/throttler';
+import { ScheduleModule } from '@nestjs/schedule';
 
 import { PrismaModule } from './prisma/prisma.module';
 import { DirectDiscountModule } from './promotion/direct_discount/direct_discount.module';
@@ -15,6 +16,9 @@ import { DeletePromotionSkuModule } from './admin_session/delete_promotion_sku/d
 import { AddPromotionCouponModule } from './admin_session/add_promotion_coupon/add_promotion_coupon.module';
 import { UpdatePromotionCouponModule } from './admin_session/update_promotion_coupon/update_promotion_coupon.module';
 import { DeletePromotionCouponModule } from './admin_session/delete_promotion_coupon/delete_promotion_coupon.module';
+import { PublishPromotionModule } from './admin_session/publish_promotion/publish_promotion.module';
+import { CancelPromotionModule } from './admin_session/cancel_promotion/cancel_promotion.module';
+import { PromotionSchedulerModule } from './admin_session/scheduler/promotion_scheduler.module';
 
 @Module({
   imports: [
@@ -24,7 +28,7 @@ import { DeletePromotionCouponModule } from './admin_session/delete_promotion_co
         limit: 60,   // Limit: 60 requests 
       },
     ]),
-
+    ScheduleModule.forRoot(),
     PrismaModule,
     DirectDiscountModule,
     CouponModule,
@@ -40,6 +44,9 @@ import { DeletePromotionCouponModule } from './admin_session/delete_promotion_co
     AddPromotionCouponModule,
     UpdatePromotionCouponModule,
     DeletePromotionCouponModule,
+    PublishPromotionModule,
+    CancelPromotionModule,
+    PromotionSchedulerModule,
     
   ],
 

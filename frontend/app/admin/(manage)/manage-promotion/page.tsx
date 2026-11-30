@@ -177,6 +177,22 @@ type CouponMutationResponse = {
   data: Promotion;
 };
 
+type LifecycleAction = "publish" | "cancel";
+
+type LifecycleDialogState = {
+  action: LifecycleAction;
+  promotionId: number;
+  fromDetail: boolean;
+};
+
+type LifecycleResponse = {
+  success: boolean;
+  message: string;
+  previousStatus: PromotionStatusCode;
+  newStatus: PromotionStatusCode;
+  data: Promotion;
+};
+
 type PromotionListResponse = {
   success: boolean;
   message: string;
@@ -294,6 +310,36 @@ function canEditPromotion(promotion: Promotion) {
   return ["DRAFT", "SCHEDULED"].includes(
     promotion.promotion_status.promotion_status_code,
   );
+}
+
+// Kiểm tra sơ bộ phía Frontend. Backend luôn quyết định trạng thái cuối cùng.
+function getLifecycleError(promotion: Promotion, action: LifecycleAction, now = Date.now()): string {
+  const status = promotion.promotion_status.promotion_status_code;
+  const endAt = new Date(promotion.promotion_end_at).getTime();
+  if (action === "cancel") {
+    if (!["DRAFT", "SCHEDULED", "ACTIVE"].includes(status)) {
+      return "Chỉ được hủy chương trình ở trạng thái Nháp, Đã lên lịch hoặc Đang diễn ra.";
+    }
+    if (status !== "DRAFT" && (!Number.isFinite(endAt) || endAt <= now)) {
+      return "Chương trình đã hết thời gian áp dụng hoặc có thời gian kết thúc không hợp lệ. Không thể hủy.";
+    }
+    return "";
+  }
+  if (status !== "DRAFT") return "Chỉ được phát hành chương trình ở trạng thái Nháp.";
+  const startAt = new Date(promotion.promotion_start_at).getTime();
+  if (!Number.isFinite(startAt) || !Number.isFinite(endAt) || endAt <= startAt) {
+    return "Thời gian bắt đầu và kết thúc không hợp lệ.";
+  }
+  if (endAt <= now) return "Chương trình đã hết thời gian áp dụng. Vui lòng chỉnh sửa thời gian trước khi phát hành.";
+  const type = promotion.promotion_type.promotion_type_code;
+  if (type === "DIRECT_DISCOUNT" && !(promotion._count.promotion_skus > 0)) {
+    return "Cần thêm ít nhất một SKU trước khi phát hành.";
+  }
+  if (type === "COUPON" && !(promotion._count.promotion_coupons > 0)) {
+    return "Cần thêm ít nhất một Coupon trước khi phát hành.";
+  }
+  if (type !== "DIRECT_DISCOUNT" && type !== "COUPON") return "Loại chương trình không được hỗ trợ.";
+  return "";
 }
 
 const VND_FORMATTER = new Intl.NumberFormat("vi-VN", {
@@ -448,6 +494,17 @@ export default function ManagePromotionPage() {
   const couponCodeRef = useRef<HTMLInputElement>(null);
   const couponCancelRef = useRef<HTMLButtonElement>(null);
   const restoreCouponFocusRef = useRef<string | null>(null);
+
+  // PUBLISH / CANCEL PROMOTION
+  const [lifecycleDialog, setLifecycleDialog] = useState<LifecycleDialogState | null>(null);
+  const [lifecycleBusy, setLifecycleBusy] = useState(false);
+  const [lifecycleError, setLifecycleError] = useState("");
+  const [lifecycleNeedsRefresh, setLifecycleNeedsRefresh] = useState(false);
+  const [lifecycleNow, setLifecycleNow] = useState(0);
+  const lifecycleBusyRef = useRef(false);
+  const lifecycleDialogRef = useRef<HTMLDivElement>(null);
+  const lifecycleBackRef = useRef<HTMLButtonElement>(null);
+  const lifecycleRestoreRef = useRef<{ id: string; promotionId: number; fromDetail: boolean } | null>(null);
 
   // ==========================================================
   // 4.2. FETCH PROMOTION LIST
@@ -666,6 +723,20 @@ export default function ManagePromotionPage() {
     );
   }, [promotions, selectedPromotionId]);
 
+  const lifecyclePromotion = lifecycleDialog
+    ? promotions.find((item) => item.promotion_id === lifecycleDialog.promotionId) ?? null
+    : null;
+  const lifecycleBlock = lifecycleDialog
+    ? lifecyclePromotion
+      ? getLifecycleError(lifecyclePromotion, lifecycleDialog.action, lifecycleNow)
+      : "Không tìm thấy chương trình. Vui lòng làm mới dữ liệu."
+    : "";
+  const lifecyclePredictedStatus = lifecycleDialog?.action === "cancel"
+    ? "CANCELLED"
+    : lifecyclePromotion && new Date(lifecyclePromotion.promotion_start_at).getTime() > lifecycleNow
+      ? "SCHEDULED"
+      : "ACTIVE";
+
   // Không gọi API chi tiết riêng: sử dụng quan hệ từ GET /promotion-list.
   // Kiểm tra mảng để phân biệt dữ liệu rỗng với Backend chưa được cập nhật.
   const selectedSkus = Array.isArray(selectedPromotion?.promotion_skus)
@@ -680,7 +751,7 @@ export default function ManagePromotionPage() {
   // ==========================================================
 
   function handleRefresh() {
-    if (creatingRef.current || updatingRef.current || addingSkusRef.current || updatingSkuRef.current || deletingSkuRef.current || editState || showCreateModal || addSkuPromotionId !== null || editSkuState || deleteSkuState || couponDialog || couponBusyRef.current) return;
+    if (creatingRef.current || updatingRef.current || addingSkusRef.current || updatingSkuRef.current || deletingSkuRef.current || editState || showCreateModal || addSkuPromotionId !== null || editSkuState || deleteSkuState || couponDialog || couponBusyRef.current || lifecycleDialog || lifecycleBusyRef.current) return;
     setCurrentPage(1);
     setReloadKey((previous) => previous + 1);
   }
@@ -1468,6 +1539,132 @@ export default function ManagePromotionPage() {
     }
   }, [couponDialog, selectedPromotionId]);
 
+  // ==========================================================
+  // PUBLISH / CANCEL PROMOTION
+  // ==========================================================
+
+  function handleOpenLifecycle(promotion: Promotion, action: LifecycleAction, fromDetail = false) {
+    if (loading || creatingRef.current || updatingRef.current || addingSkusRef.current ||
+        updatingSkuRef.current || deletingSkuRef.current || couponBusyRef.current || lifecycleBusyRef.current ||
+        showCreateModal || editState || addSkuPromotionId !== null || editSkuState || deleteSkuState ||
+        couponDialog || lifecycleDialog) return;
+    const status = promotion.promotion_status.promotion_status_code;
+    if (action === "publish" ? status !== "DRAFT" : !["DRAFT", "SCHEDULED", "ACTIVE"].includes(status)) return;
+
+    if (fromDetail) detailScrollRef.current = detailBodyRef.current?.scrollTop ?? 0;
+    lifecycleRestoreRef.current = {
+      id: `${fromDetail ? "detail" : "table"}-${action}-promotion-${promotion.promotion_id}`,
+      promotionId: promotion.promotion_id,
+      fromDetail,
+    };
+    setLifecycleNow(Date.now());
+    setLifecycleError("");
+    setLifecycleNeedsRefresh(false);
+    setSuccessMessage("");
+    setLifecycleDialog({ action, promotionId: promotion.promotion_id, fromDetail });
+  }
+
+  function handleCloseLifecycle() {
+    if (lifecycleBusyRef.current) return;
+    if (lifecycleNeedsRefresh) {
+      setSelectedPromotionId(null);
+      lifecycleRestoreRef.current = null;
+      setLoading(true);
+      setReloadKey((previous) => previous + 1);
+    }
+    setLifecycleDialog(null);
+    setLifecycleError("");
+    setLifecycleNeedsRefresh(false);
+  }
+
+  async function handleSubmitLifecycle(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!lifecycleDialog || lifecycleBusyRef.current || lifecycleNeedsRefresh) return;
+    setLifecycleError("");
+    const { action, promotionId } = lifecycleDialog;
+    const promotion = promotions.find((item) => item.promotion_id === promotionId);
+    if (!promotion) {
+      setLifecycleError("Chương trình không còn tồn tại. Vui lòng làm mới dữ liệu.");
+      setLifecycleNeedsRefresh(true);
+      return;
+    }
+    const now = Date.now();
+    setLifecycleNow(now);
+    const validationError = getLifecycleError(promotion, action, now);
+    if (validationError) {
+      setLifecycleError(validationError);
+      return;
+    }
+
+    lifecycleBusyRef.current = true;
+    setLifecycleBusy(true);
+    try {
+      // Không gửi Request Body. Backend xác định trạng thái bằng thời gian máy chủ.
+      const response: LifecycleResponse = action === "publish"
+        ? await adminPromotionService.publishPromotion(promotionId)
+        : await adminPromotionService.cancelPromotion(promotionId);
+      if (response?.success !== true) {
+        setLifecycleError(response?.message || "Không thể cập nhật trạng thái chương trình.");
+        setLifecycleNeedsRefresh(true);
+        return;
+      }
+      const updated = response.data;
+      const status = updated?.promotion_status?.promotion_status_code;
+      const validStatus = action === "publish" ? status === "SCHEDULED" || status === "ACTIVE" : status === "CANCELLED";
+      if (updated?.promotion_id !== promotionId || !validStatus || response.newStatus !== status ||
+          !updated.promotion_type || !updated._count || !Array.isArray(updated.promotion_skus) ||
+          !Array.isArray(updated.promotion_coupons) ||
+          updated._count.promotion_skus !== updated.promotion_skus.length ||
+          updated._count.promotion_coupons !== updated.promotion_coupons.length) {
+        // Backend đã báo thành công: không gửi lại lệnh khi response thiếu dữ liệu.
+        setLifecycleNeedsRefresh(true);
+        setLifecycleError("Backend báo thành công nhưng dữ liệu trả về không đầy đủ hoặc không nhất quán. Vui lòng làm mới danh sách trước khi thao tác tiếp.");
+        return;
+      }
+      setPromotions((previous) => previous.map((item) =>
+        item.promotion_id === promotionId ? updated : item,
+      ));
+      // Giữ bộ lọc và modal chi tiết; trạng thái, thống kê, nút thao tác tự cập nhật.
+      setLifecycleDialog(null);
+      setLifecycleError("");
+      setSuccessMessage(response.message || (action === "cancel"
+        ? "Hủy chương trình khuyến mãi thành công."
+        : status === "SCHEDULED" ? "Phát hành thành công. Chương trình đã được lên lịch." : "Phát hành thành công. Chương trình đang diễn ra."));
+    } catch (error) {
+      const status = (error as { response?: { status?: number } } | null)?.response?.status;
+      setLifecycleError(getErrorMessage(error, "Không thể cập nhật trạng thái chương trình."));
+      // Tránh gửi lại thao tác khi trạng thái đã đổi hoặc kết quả chưa chắc chắn.
+      if (status === undefined || status >= 500 || status === 400 || status === 404 || status === 409) {
+        setLifecycleNeedsRefresh(true);
+      }
+    } finally {
+      lifecycleBusyRef.current = false;
+      setLifecycleBusy(false);
+    }
+  }
+
+  // Cập nhật dự kiến theo thời gian trình duyệt trong lúc mở modal xác nhận.
+  useEffect(() => {
+    if (!lifecycleDialog) return;
+    const timer = window.setInterval(() => setLifecycleNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [lifecycleDialog]);
+
+  useEffect(() => {
+    if (lifecycleDialog) {
+      lifecycleBackRef.current?.focus();
+      return;
+    }
+    const restore = lifecycleRestoreRef.current;
+    if (!restore) return;
+    lifecycleRestoreRef.current = null;
+    if (restore.fromDetail && detailBodyRef.current) detailBodyRef.current.scrollTop = detailScrollRef.current;
+    const target = document.getElementById(restore.id) ?? (restore.fromDetail
+      ? document.getElementById("close-promotion-detail")
+      : document.getElementById(`table-detail-promotion-${restore.promotionId}`));
+    (target ?? createButtonRef.current)?.focus({ preventScroll: true });
+  }, [lifecycleDialog]);
+
   // TỰ ĐỘNG ẨN THÔNG BÁO THÀNH CÔNG
   useEffect(() => {
     if (!successMessage) return;
@@ -1501,11 +1698,23 @@ export default function ManagePromotionPage() {
 
   // CLOSE MODALS WITH ESC / LOCK BODY SCROLL
   useEffect(() => {
-    if (selectedPromotionId === null && !showCreateModal && !editState && addSkuPromotionId === null && editingSkuId === null && deletingSkuId === null && !couponDialog) return;
+    if (selectedPromotionId === null && !showCreateModal && !editState && addSkuPromotionId === null && editingSkuId === null && deletingSkuId === null && !couponDialog && !lifecycleDialog) return;
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
-        if (couponDialog) {
+        if (lifecycleDialog) {
+          if (!lifecycleBusyRef.current) {
+            if (lifecycleNeedsRefresh) {
+              setSelectedPromotionId(null);
+              lifecycleRestoreRef.current = null;
+              setLoading(true);
+              setReloadKey((previous) => previous + 1);
+            }
+            setLifecycleDialog(null);
+            setLifecycleError("");
+            setLifecycleNeedsRefresh(false);
+          }
+        } else if (couponDialog) {
           if (!couponBusyRef.current) {
             if (couponNeedsRefresh) {
               setSelectedPromotionId(null);
@@ -1557,7 +1766,7 @@ export default function ManagePromotionPage() {
       }
 
       // Giữ Tab focus bên trong modal tạo hoặc chỉnh sửa chương trình.
-      const dialog = couponDialog ? couponDialogRef.current : deletingSkuId !== null ? deleteSkuDialogRef.current : editingSkuId !== null ? editSkuDialogRef.current : addSkuPromotionId !== null ? addSkuDialogRef.current : editState ? editDialogRef.current : showCreateModal ? createDialogRef.current : null;
+      const dialog = lifecycleDialog ? lifecycleDialogRef.current : couponDialog ? couponDialogRef.current : deletingSkuId !== null ? deleteSkuDialogRef.current : editingSkuId !== null ? editSkuDialogRef.current : addSkuPromotionId !== null ? addSkuDialogRef.current : editState ? editDialogRef.current : showCreateModal ? createDialogRef.current : null;
       if (event.key === "Tab" && dialog) {
         const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(
           'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]',
@@ -1588,7 +1797,7 @@ export default function ManagePromotionPage() {
       window.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = previousOverflow;
     };
-  }, [selectedPromotionId, showCreateModal, editState, addSkuPromotionId, editingSkuId, deletingSkuId, deleteSkuNeedsRefresh, couponDialog, couponNeedsRefresh]);
+  }, [selectedPromotionId, showCreateModal, editState, addSkuPromotionId, editingSkuId, deletingSkuId, deleteSkuNeedsRefresh, couponDialog, couponNeedsRefresh, lifecycleDialog, lifecycleNeedsRefresh]);
 
   // ==========================================================
   // 5. RENDER
@@ -1922,7 +2131,7 @@ export default function ManagePromotionPage() {
             ============================================ */
 
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[1250px] text-left text-sm">
+              <table className="w-full min-w-[1450px] text-left text-sm">
                 <thead className="border-y border-slate-200 bg-slate-50">
                   <tr className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                     <th className="px-5 py-4">ID</th>
@@ -2076,6 +2285,7 @@ export default function ManagePromotionPage() {
 
                             <button
                               type="button"
+                              id={`table-detail-promotion-${promotion.promotion_id}`}
                               onClick={() =>
                                 handleViewDetail(promotion)
                               }
@@ -2094,6 +2304,23 @@ export default function ManagePromotionPage() {
                                 className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
                               >
                                 Sửa
+                              </button>
+                            )}
+
+                            {statusCode === "DRAFT" && (
+                              <button type="button" id={`table-publish-promotion-${promotion.promotion_id}`}
+                                onClick={() => handleOpenLifecycle(promotion, "publish")}
+                                disabled={loading || lifecycleBusy}
+                                className="whitespace-nowrap rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-50">
+                                Phát hành
+                              </button>
+                            )}
+                            {["DRAFT", "SCHEDULED", "ACTIVE"].includes(statusCode) && (
+                              <button type="button" id={`table-cancel-promotion-${promotion.promotion_id}`}
+                                onClick={() => handleOpenLifecycle(promotion, "cancel")}
+                                disabled={loading || lifecycleBusy}
+                                className="whitespace-nowrap rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50">
+                                Hủy
                               </button>
                             )}
 
@@ -2873,6 +3100,80 @@ export default function ManagePromotionPage() {
         </div>
       )}
 
+      {/* PUBLISH / CANCEL PROMOTION CONFIRMATION MODAL */}
+      {lifecycleDialog && (
+        <div onClick={handleCloseLifecycle} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div ref={lifecycleDialogRef} tabIndex={-1} role="alertdialog" aria-modal="true"
+            aria-labelledby="lifecycle-dialog-title" aria-describedby="lifecycle-dialog-description"
+            onClick={(event) => event.stopPropagation()}
+            className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none">
+            <div className="flex items-center gap-4 border-b border-slate-200 px-6 py-5">
+              <div className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full ${lifecycleDialog.action === "publish" ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"}`}>
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} className="h-6 w-6" strokeLinecap="round" strokeLinejoin="round">
+                  {lifecycleDialog.action === "publish" ? <><path d="m22 2-7 20-4-9-9-4 20-7Z"/><path d="M22 2 11 13"/></> : <><circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/></>}
+                </svg>
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 id="lifecycle-dialog-title" className="text-lg font-bold text-slate-900">
+                  {lifecycleDialog.action === "publish" ? "Xác nhận phát hành chương trình" : "Xác nhận hủy chương trình"}
+                </h2>
+                <p className="mt-1 break-words text-sm text-slate-500">#{lifecycleDialog.promotionId} — {lifecyclePromotion?.promotion_name ?? "Không tìm thấy chương trình"}</p>
+              </div>
+              <button type="button" aria-label="Đóng xác nhận" onClick={handleCloseLifecycle} disabled={lifecycleBusy}
+                className="rounded-lg px-3 py-1 text-2xl text-slate-400 hover:bg-slate-100 disabled:opacity-50">×</button>
+            </div>
+            <form onSubmit={handleSubmitLifecycle} className="flex min-h-0 flex-1 flex-col">
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-6">
+                <p id="lifecycle-dialog-description" className="text-sm leading-relaxed text-slate-600">
+                  {lifecycleDialog.action === "publish"
+                    ? "Bạn có chắc chắn muốn phát hành chương trình khuyến mãi này? Hệ thống sẽ xác định trạng thái dựa trên thời gian áp dụng."
+                    : "Bạn có chắc chắn muốn hủy chương trình khuyến mãi này? Chương trình sẽ không còn được áp dụng cho các đơn hàng mới."}
+                </p>
+                {lifecyclePromotion && (
+                  <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                    <div className="grid grid-cols-2 gap-4 text-sm">
+                      <div><p className="text-xs text-slate-500">Loại chương trình</p><p className="mt-1 font-semibold text-slate-800">{TYPE_CONFIG[lifecyclePromotion.promotion_type.promotion_type_code]?.label ?? lifecyclePromotion.promotion_type.promotion_type_name}</p></div>
+                      <div><p className="text-xs text-slate-500">Phạm vi áp dụng</p><p className="mt-1 font-semibold text-slate-800">{lifecyclePromotion.promotion_type.promotion_type_code === "DIRECT_DISCOUNT" ? `${lifecyclePromotion._count.promotion_skus} SKU` : `${lifecyclePromotion._count.promotion_coupons} Coupon`}</p></div>
+                      <div><p className="text-xs text-slate-500">Thời gian bắt đầu</p><p className="mt-1 font-medium text-slate-800">{formatDateTime(lifecyclePromotion.promotion_start_at)}</p></div>
+                      <div><p className="text-xs text-slate-500">Thời gian kết thúc</p><p className="mt-1 font-medium text-slate-800">{formatDateTime(lifecyclePromotion.promotion_end_at)}</p></div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 border-t border-slate-200 pt-4">
+                      <div><p className="mb-1 text-xs text-slate-500">Trạng thái hiện tại</p><span className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${STATUS_CONFIG[lifecyclePromotion.promotion_status.promotion_status_code].className}`}>{STATUS_CONFIG[lifecyclePromotion.promotion_status.promotion_status_code].label}</span></div>
+                      <span aria-hidden="true" className="mt-4 text-slate-400">→</span>
+                      <div><p className="mb-1 text-xs text-slate-500">Trạng thái dự kiến</p>{lifecycleBlock || lifecycleNeedsRefresh ? <span className="text-xs font-medium text-slate-500">Chưa thể xác định</span> : <span className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${STATUS_CONFIG[lifecyclePredictedStatus].className}`}>{STATUS_CONFIG[lifecyclePredictedStatus].label}</span>}</div>
+                    </div>
+                  </div>
+                )}
+                {lifecycleDialog.action === "cancel" ? (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm leading-relaxed text-amber-800">
+                    Không thể phát hành lại chương trình đã hủy. Dữ liệu SKU, Coupon và các đơn hàng đã áp dụng khuyến mãi được giữ nguyên để tra cứu lịch sử.
+                  </div>
+                ) : (
+                  <p className="text-xs leading-relaxed text-slate-500">Trạng thái hiển thị chỉ là dự kiến theo thời gian hiện tại của trình duyệt. Backend sẽ xác định trạng thái chính thức khi xác nhận.</p>
+                )}
+                {(lifecycleError || lifecycleBlock) && (
+                  <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                    {lifecycleError || lifecycleBlock}
+                    {lifecycleNeedsRefresh && <p className="mt-1">Vui lòng làm mới danh sách để kiểm tra trạng thái mới nhất.</p>}
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4">
+                <button ref={lifecycleBackRef} type="button" onClick={handleCloseLifecycle} disabled={lifecycleBusy}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50">
+                  {lifecycleNeedsRefresh ? "Làm mới danh sách" : lifecycleDialog.fromDetail ? "Quay lại chi tiết" : "Quay lại danh sách"}
+                </button>
+                <button type="submit" disabled={lifecycleBusy || lifecycleNeedsRefresh || Boolean(lifecycleBlock)}
+                  className={`flex items-center justify-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50 ${lifecycleDialog.action === "publish" ? "bg-emerald-600 hover:bg-emerald-700" : "bg-red-600 hover:bg-red-700"}`}>
+                  {lifecycleBusy && <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-white/50 border-t-white"/>}
+                  {lifecycleBusy ? "Đang xử lý..." : lifecycleDialog.action === "publish" ? "Xác nhận phát hành" : "Xác nhận hủy"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* SUCCESS TOAST */}
       {successMessage && (
         <div role="status" className="fixed right-4 top-4 z-[60] flex max-w-[calc(100%-2rem)] items-start gap-3 rounded-xl border border-emerald-200 bg-white p-4 shadow-xl sm:max-w-md">
@@ -2889,7 +3190,7 @@ export default function ManagePromotionPage() {
           7. PROMOTION DETAIL MODAL
       ================================================== */}
 
-      {selectedPromotion && !editState && addSkuPromotionId === null && !editSkuState && !deleteSkuState && !couponDialog && (
+      {selectedPromotion && !editState && addSkuPromotionId === null && !editSkuState && !deleteSkuState && !couponDialog && !lifecycleDialog && (
         <div
           onClick={handleCloseDetail}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
@@ -3300,9 +3601,10 @@ export default function ManagePromotionPage() {
               ) && (
                 <button
                   type="button"
-                  disabled
-                  title="Chưa triển khai API hủy chương trình"
-                  className="cursor-not-allowed rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm font-semibold text-red-600 opacity-50"
+                  id={`detail-cancel-promotion-${selectedPromotion.promotion_id}`}
+                  onClick={() => handleOpenLifecycle(selectedPromotion, "cancel", true)}
+                  disabled={loading || lifecycleBusy}
+                  className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm font-semibold text-red-700 transition hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Hủy chương trình
                 </button>
@@ -3327,9 +3629,10 @@ export default function ManagePromotionPage() {
                 .promotion_status_code === "DRAFT" && (
                 <button
                   type="button"
-                  disabled
-                  title="Chưa triển khai API phát hành"
-                  className="cursor-not-allowed rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white opacity-50"
+                  id={`detail-publish-promotion-${selectedPromotion.promotion_id}`}
+                  onClick={() => handleOpenLifecycle(selectedPromotion, "publish", true)}
+                  disabled={loading || lifecycleBusy}
+                  className="rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Phát hành
                 </button>
