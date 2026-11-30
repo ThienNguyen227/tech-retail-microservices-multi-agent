@@ -4,7 +4,8 @@ import { adminAxios } from "../../admin-axios";
 // const PROMOTION_SERVICE_URL = "http://localhost:3008/api/v1/admin-session/promotion-service";
 
 // CALL THROUGH API GATEWAY (NGINX)
-const PROMOTION_SERVICE_URL = "http://localhost/api/v1/admin-session/promotion-service";
+const PROMOTION_SERVICE_URL =
+  "http://localhost/api/v1/admin-session/promotion-service";
 
 export const adminPromotionService = {
   // ======================================== PROMOTION MODULE =================================================//
@@ -39,6 +40,24 @@ export const adminPromotionService = {
   }) {
     const response = await adminAxios.post(
       `${PROMOTION_SERVICE_URL}/promotion`,
+      payload,
+    );
+
+    return response.data;
+  },
+
+  // 3. (PATCH) UPDATE PROMOTION
+  async updatePromotion(
+    promotionId: number,
+    payload: {
+      promotion_name?: string;
+      promotion_description?: string;
+      promotion_start_at?: string;
+      promotion_end_at?: string;
+    },
+  ) {
+    const response = await adminAxios.patch(
+      `${PROMOTION_SERVICE_URL}/promotion/${promotionId}`,
       payload,
     );
 
