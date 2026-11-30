@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { FormEvent } from "react";
 import { adminPromotionService } from "@/lib/axios/services/admin-services/promotion_service";
 
 // ============================================================
@@ -15,6 +16,39 @@ type PromotionStatusCode =
   | "ACTIVE"
   | "EXPIRED"
   | "CANCELLED";
+
+type DiscountTypeCode = "PERCENTAGE" | "FIXED_AMOUNT";
+
+// Prisma Decimal được serialize thành chuỗi trong JSON.
+type DecimalValue = string | number;
+
+type PromotionDiscountType = {
+  promotion_discount_type_id: number;
+  promotion_discount_type_code: DiscountTypeCode;
+  promotion_discount_type_name: string;
+};
+
+type PromotionSKU = {
+  promotion_sku_id: number;
+  promotion_sku_sku: string;
+  promotion_sku_discount_value: DecimalValue;
+  promotion_sku_promotion_id: number;
+  promotion_sku_promotion_discount_type_id: number;
+  promotion_discount_type: PromotionDiscountType;
+};
+
+type PromotionCoupon = {
+  promotion_coupon_id: number;
+  promotion_coupon_code: string;
+  promotion_coupon_value: DecimalValue;
+  promotion_coupon_min_order_value: DecimalValue;
+  promotion_coupon_max_discount_value: DecimalValue | null;
+  promotion_coupon_usage_limit: number;
+  promotion_coupon_used_count: number;
+  promotion_coupon_promotion_id: number;
+  promotion_coupon_promotion_discount_type_id: number;
+  promotion_discount_type: PromotionDiscountType;
+};
 
 type Promotion = {
   promotion_id: number;
@@ -39,10 +73,29 @@ type Promotion = {
     promotion_status_name: string;
   };
 
+  promotion_skus: PromotionSKU[];
+  promotion_coupons: PromotionCoupon[];
+
   _count: {
     promotion_skus: number;
     promotion_coupons: number;
   };
+};
+
+type CreatePromotionForm = {
+  promotion_name: string;
+  promotion_description: string;
+  promotion_start_at: string;
+  promotion_end_at: string;
+  promotion_promotion_type_id: number | "";
+};
+
+type CreatePromotionResponse = {
+  success: boolean;
+  message: string;
+  // API tạo chương trình hiện tại có thể chưa trả về hai mảng quan hệ.
+  data: Omit<Promotion, "promotion_skus" | "promotion_coupons"> &
+    Partial<Pick<Promotion, "promotion_skus" | "promotion_coupons">>;
 };
 
 type PromotionListResponse = {
@@ -55,6 +108,20 @@ type PromotionListResponse = {
 // ============================================================
 // 2. CONSTANTS
 // ============================================================
+
+// Master Data theo schema: 1 = DIRECT_DISCOUNT, 2 = COUPON.
+const PROMOTION_TYPE_OPTIONS = [
+  { id: 1, label: "Giảm giá trực tiếp" },
+  { id: 2, label: "Mã giảm giá" },
+] as const;
+
+const INITIAL_CREATE_FORM: CreatePromotionForm = {
+  promotion_name: "",
+  promotion_description: "",
+  promotion_start_at: "",
+  promotion_end_at: "",
+  promotion_promotion_type_id: "",
+};
 
 const STATUS_CONFIG: Record<
   PromotionStatusCode,
@@ -123,7 +190,36 @@ function formatDateTime(value: string) {
   });
 }
 
-function getErrorMessage(error: unknown): string {
+const VND_FORMATTER = new Intl.NumberFormat("vi-VN", {
+  style: "currency",
+  currency: "VND",
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+});
+
+const NUMBER_FORMATTER = new Intl.NumberFormat("vi-VN", {
+  maximumFractionDigits: 2,
+});
+
+function formatCurrency(value: DecimalValue | null | undefined) {
+  if (value == null || value === "") return "---";
+  const amount = Number(value);
+  return Number.isFinite(amount) ? VND_FORMATTER.format(amount) : "---";
+}
+
+function formatDiscountValue(value: DecimalValue, type: DiscountTypeCode) {
+  if (value == null || value === "") return "---";
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return "---";
+  if (type === "PERCENTAGE") return `${NUMBER_FORMATTER.format(amount)}%`;
+  if (type === "FIXED_AMOUNT") return formatCurrency(value);
+  return "---";
+}
+
+function getErrorMessage(
+  error: unknown,
+  fallback = "Không thể tải danh sách chương trình khuyến mãi.",
+): string {
   const err = error as {
     response?: {
       data?: {
@@ -143,10 +239,7 @@ function getErrorMessage(error: unknown): string {
     return message;
   }
 
-  return (
-    err?.message ||
-    "Không thể tải danh sách chương trình khuyến mãi."
-  );
+  return err?.message || fallback;
 }
 
 // ============================================================
@@ -180,6 +273,18 @@ export default function ManagePromotionPage() {
 
   const [selectedPromotionId, setSelectedPromotionId] =
     useState<number | null>(null);
+
+  // CREATE PROMOTION
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [createForm, setCreateForm] =
+    useState<CreatePromotionForm>({ ...INITIAL_CREATE_FORM });
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState("");
+  const [successMessage, setSuccessMessage] = useState("");
+  const creatingRef = useRef(false);
+  const createButtonRef = useRef<HTMLButtonElement>(null);
+  const createDialogRef = useRef<HTMLDivElement>(null);
+  const createNameRef = useRef<HTMLInputElement>(null);
 
   // ==========================================================
   // 4.2. FETCH PROMOTION LIST
@@ -398,6 +503,15 @@ export default function ManagePromotionPage() {
     );
   }, [promotions, selectedPromotionId]);
 
+  // Không gọi API chi tiết riêng: sử dụng quan hệ từ GET /promotion-list.
+  // Kiểm tra mảng để phân biệt dữ liệu rỗng với Backend chưa được cập nhật.
+  const selectedSkus = Array.isArray(selectedPromotion?.promotion_skus)
+    ? selectedPromotion.promotion_skus
+    : null;
+  const selectedCoupons = Array.isArray(selectedPromotion?.promotion_coupons)
+    ? selectedPromotion.promotion_coupons
+    : null;
+
   // ==========================================================
   // 4.7. HANDLERS
   // ==========================================================
@@ -422,27 +536,175 @@ export default function ManagePromotionPage() {
     setSelectedPromotionId(null);
   }
 
-  // CLOSE MODAL WITH ESC
+  // OPEN CREATE PROMOTION MODAL
+  function handleOpenCreate() {
+    setCreateForm({ ...INITIAL_CREATE_FORM });
+    setCreateError("");
+    setSuccessMessage("");
+    setSelectedPromotionId(null);
+    setShowCreateModal(true);
+  }
+
+  function handleCloseCreate() {
+    if (creatingRef.current) return;
+    setShowCreateModal(false);
+    setCreateError("");
+  }
+
+  function updateCreateForm<K extends keyof CreatePromotionForm>(
+    field: K,
+    value: CreatePromotionForm[K],
+  ) {
+    setCreateForm((previous) => ({ ...previous, [field]: value }));
+    setCreateError("");
+  }
+
+  // SUBMIT CREATE PROMOTION
+  async function handleCreatePromotion(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (creatingRef.current) return;
+
+    setCreateError("");
+
+    const name = createForm.promotion_name.trim();
+    const description = createForm.promotion_description.trim();
+    const typeId = createForm.promotion_promotion_type_id;
+
+    if (!name || !description) {
+      setCreateError("Vui lòng nhập tên và mô tả chương trình khuyến mãi.");
+      return;
+    }
+
+    if (typeof typeId !== "number" || !PROMOTION_TYPE_OPTIONS.some((type) => type.id === typeId)) {
+      setCreateError("Vui lòng chọn loại chương trình khuyến mãi.");
+      return;
+    }
+
+    if (!createForm.promotion_start_at || !createForm.promotion_end_at) {
+      setCreateError("Vui lòng chọn thời gian bắt đầu và kết thúc.");
+      return;
+    }
+
+    // datetime-local không chứa múi giờ. Form sử dụng giờ Việt Nam (UTC+7).
+    const startAt = new Date(`${createForm.promotion_start_at}+07:00`);
+    const endAt = new Date(`${createForm.promotion_end_at}+07:00`);
+
+    if (!Number.isFinite(startAt.getTime()) || !Number.isFinite(endAt.getTime())) {
+      setCreateError("Thời gian chương trình khuyến mãi không hợp lệ.");
+      return;
+    }
+
+    if (endAt.getTime() <= startAt.getTime()) {
+      setCreateError("Thời gian kết thúc phải lớn hơn thời gian bắt đầu.");
+      return;
+    }
+
+    creatingRef.current = true;
+    setCreating(true);
+
+    try {
+      const response: CreatePromotionResponse =
+        await adminPromotionService.createPromotion({
+          promotion_name: name,
+          promotion_description: description,
+          promotion_start_at: startAt.toISOString(),
+          promotion_end_at: endAt.toISOString(),
+          promotion_promotion_type_id: typeId,
+        });
+
+      if (response?.success !== true || !response.data ||
+          !Number.isInteger(response.data.promotion_id)) {
+        throw new Error(response?.message || "Không nhận được dữ liệu chương trình vừa tạo.");
+      }
+
+      // Cập nhật state ngay bằng dữ liệu Backend trả về, không reload trang.
+      const createdPromotion: Promotion = {
+        ...response.data,
+        promotion_skus: response.data.promotion_skus ?? [],
+        promotion_coupons: response.data.promotion_coupons ?? [],
+      };
+      setPromotions((previous) => [
+        createdPromotion,
+        ...previous.filter((item) => item.promotion_id !== createdPromotion.promotion_id),
+      ]);
+
+      // Đưa người dùng về trang đầu và bỏ bộ lọc để thấy chương trình vừa tạo.
+      handleResetFilters();
+      setShowCreateModal(false);
+      setCreateForm({ ...INITIAL_CREATE_FORM });
+      setSuccessMessage(response.message || "Tạo chương trình khuyến mãi thành công.");
+    } catch (error) {
+      setCreateError(getErrorMessage(error, "Không thể tạo chương trình khuyến mãi."));
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
+    }
+  }
+
+  // TỰ ĐỘNG ẨN THÔNG BÁO THÀNH CÔNG
   useEffect(() => {
-    if (selectedPromotionId === null) return;
+    if (!successMessage) return;
+    const timeout = window.setTimeout(() => setSuccessMessage(""), 5000);
+    return () => window.clearTimeout(timeout);
+  }, [successMessage]);
+
+  // FOCUS CREATE MODAL VÀ KHÔI PHỤC FOCUS KHI ĐÓNG
+  useEffect(() => {
+    if (!showCreateModal) return;
+    const trigger = createButtonRef.current;
+    createNameRef.current?.focus();
+    return () => trigger?.focus();
+  }, [showCreateModal]);
+
+  // CLOSE MODALS WITH ESC / LOCK BODY SCROLL
+  useEffect(() => {
+    if (selectedPromotionId === null && !showCreateModal) return;
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
-        setSelectedPromotionId(null);
+        if (showCreateModal) {
+          if (!creatingRef.current) {
+            setShowCreateModal(false);
+            setCreateError("");
+          }
+        } else {
+          setSelectedPromotionId(null);
+        }
+      }
+
+      // Giữ Tab focus bên trong modal tạo chương trình.
+      if (event.key === "Tab" && showCreateModal && createDialogRef.current) {
+        const dialog = createDialogRef.current;
+        const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]',
+        )).filter((element) => !element.matches(":disabled"));
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (!first || !last) {
+          event.preventDefault();
+          dialog.focus();
+        } else if (!dialog.contains(document.activeElement)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        } else if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     }
 
     window.addEventListener("keydown", handleKeyDown);
-
     const previousOverflow = document.body.style.overflow;
-
     document.body.style.overflow = "hidden";
 
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = previousOverflow;
     };
-  }, [selectedPromotionId]);
+  }, [selectedPromotionId, showCreateModal]);
 
   // ==========================================================
   // 5. RENDER
@@ -469,10 +731,11 @@ export default function ManagePromotionPage() {
           </div>
 
           <button
+            ref={createButtonRef}
             type="button"
-            disabled
-            title="Chưa triển khai API tạo chương trình khuyến mãi"
-            className="cursor-not-allowed rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white opacity-60"
+            onClick={handleOpenCreate}
+            disabled={loading || Boolean(error) || creating}
+            className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
             + Tạo chương trình
           </button>
@@ -1034,7 +1297,185 @@ export default function ManagePromotionPage() {
       </div>
 
       {/* ==================================================
-          6. PROMOTION DETAIL MODAL
+          6. CREATE PROMOTION MODAL
+      ================================================== */}
+
+      {showCreateModal && (
+        <div
+          onClick={handleCloseCreate}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+        >
+          <div
+            ref={createDialogRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="create-promotion-title"
+            onClick={(event) => event.stopPropagation()}
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-5">
+              <div>
+                <h2 id="create-promotion-title" className="text-xl font-bold text-slate-900">
+                  Tạo chương trình khuyến mãi
+                </h2>
+                <p className="mt-1 text-sm text-slate-500">
+                  Nhập thông tin để tạo chương trình mới.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Đóng modal tạo khuyến mãi"
+                disabled={creating}
+                onClick={handleCloseCreate}
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-2xl text-slate-500 transition hover:bg-slate-100 disabled:opacity-40"
+              >
+                ×
+              </button>
+            </div>
+
+            <form onSubmit={handleCreatePromotion} className="flex min-h-0 flex-1 flex-col" aria-busy={creating}>
+              <div className="space-y-5 overflow-y-auto p-6">
+                {createError && (
+                  <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                    {createError}
+                  </div>
+                )}
+
+                <fieldset disabled={creating} className="min-w-0 space-y-5 disabled:opacity-70">
+                  <div>
+                    <label htmlFor="promotion-name" className="mb-2 block text-sm font-semibold text-slate-700">
+                      Tên chương trình <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      ref={createNameRef}
+                      id="promotion-name"
+                      type="text"
+                      required
+                      value={createForm.promotion_name}
+                      onChange={(event) => updateCreateForm("promotion_name", event.target.value)}
+                      placeholder="VD: Khuyến mãi Giáng sinh 2026"
+                      className="h-11 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="promotion-description" className="mb-2 block text-sm font-semibold text-slate-700">
+                      Mô tả chương trình <span className="text-red-500">*</span>
+                    </label>
+                    <textarea
+                      id="promotion-description"
+                      required
+                      rows={4}
+                      value={createForm.promotion_description}
+                      onChange={(event) => updateCreateForm("promotion_description", event.target.value)}
+                      placeholder="Nhập nội dung mô tả chương trình..."
+                      className="w-full resize-y rounded-lg border border-slate-300 px-3 py-2.5 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="promotion-type" className="mb-2 block text-sm font-semibold text-slate-700">
+                      Loại khuyến mãi <span className="text-red-500">*</span>
+                    </label>
+                    <select
+                      id="promotion-type"
+                      required
+                      value={createForm.promotion_promotion_type_id}
+                      onChange={(event) => updateCreateForm("promotion_promotion_type_id", event.target.value === "" ? "" : Number(event.target.value))}
+                      className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    >
+                      <option value="">Chọn loại chương trình</option>
+                      {PROMOTION_TYPE_OPTIONS.map((type) => (
+                        <option key={type.id} value={type.id}>{type.label}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="min-w-0">
+                      <label htmlFor="promotion-start" className="mb-2 block text-sm font-semibold text-slate-700">
+                        Thời gian bắt đầu <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        id="promotion-start"
+                        type="datetime-local"
+                        required
+                        value={createForm.promotion_start_at}
+                        onChange={(event) => updateCreateForm("promotion_start_at", event.target.value)}
+                        className="h-11 w-full min-w-0 rounded-lg border border-slate-300 px-3 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <label htmlFor="promotion-end" className="mb-2 block text-sm font-semibold text-slate-700">
+                        Thời gian kết thúc <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        id="promotion-end"
+                        type="datetime-local"
+                        required
+                        min={createForm.promotion_start_at || undefined}
+                        value={createForm.promotion_end_at}
+                        onChange={(event) => updateCreateForm("promotion_end_at", event.target.value)}
+                        className="h-11 w-full min-w-0 rounded-lg border border-slate-300 px-3 text-sm text-slate-800 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-xs text-slate-500">Thời gian được tính theo giờ Việt Nam (UTC+7).</p>
+                </fieldset>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-sm font-medium text-slate-600">Trạng thái mặc định</span>
+                    <span className="rounded-full bg-slate-200 px-3 py-1 text-xs font-semibold text-slate-700">Nháp (DRAFT)</span>
+                  </div>
+                  <p className="mt-2 text-sm leading-6 text-slate-500">
+                    {createForm.promotion_promotion_type_id === 1
+                      ? "Sau khi tạo, bạn có thể bổ sung SKU và mức giảm giá khi chức năng quản lý SKU được triển khai."
+                      : createForm.promotion_promotion_type_id === 2
+                        ? "Sau khi tạo, bạn có thể bổ sung mã coupon và điều kiện áp dụng khi chức năng quản lý coupon được triển khai."
+                        : "Chương trình chưa được áp dụng cho khách hàng cho đến khi phát hành."}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4">
+                <button
+                  type="button"
+                  disabled={creating}
+                  onClick={handleCloseCreate}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Đóng
+                </button>
+                <button
+                  type="submit"
+                  disabled={creating}
+                  className="flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {creating && <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />}
+                  {creating ? "Đang tạo..." : "Tạo chương trình"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* SUCCESS TOAST */}
+      {successMessage && (
+        <div role="status" className="fixed right-4 top-4 z-[60] flex max-w-[calc(100%-2rem)] items-start gap-3 rounded-xl border border-emerald-200 bg-white p-4 shadow-xl sm:max-w-md">
+          <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-100 font-bold text-emerald-700">✓</span>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold text-emerald-700">Thành công</p>
+            <p className="mt-1 break-words text-sm text-slate-600">{successMessage}</p>
+          </div>
+          <button type="button" aria-label="Đóng thông báo" onClick={() => setSuccessMessage("")} className="text-xl leading-none text-slate-400 hover:text-slate-700">×</button>
+        </div>
+      )}
+
+      {/* ==================================================
+          7. PROMOTION DETAIL MODAL
       ================================================== */}
 
       {selectedPromotion && (
@@ -1047,7 +1488,7 @@ export default function ManagePromotionPage() {
             aria-modal="true"
             aria-labelledby="promotion-detail-title"
             onClick={(event) => event.stopPropagation()}
-            className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+            className="flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
           >
 
             {/* MODAL HEADER */}
@@ -1079,7 +1520,7 @@ export default function ManagePromotionPage() {
 
             {/* MODAL BODY */}
 
-            <div className="space-y-6 overflow-y-auto p-6">
+            <div className="min-h-0 flex-1 space-y-6 overflow-y-auto p-6">
 
               {/* PROMOTION INFORMATION */}
 
@@ -1211,13 +1652,16 @@ export default function ManagePromotionPage() {
 
               {selectedPromotion.promotion_type
                 .promotion_type_code === "DIRECT_DISCOUNT" && (
-                <div className="rounded-xl border border-slate-200">
-
-                  <div className="flex items-center justify-between gap-3 rounded-t-xl border-b border-slate-200 bg-slate-50 px-5 py-4">
-                    <h3 className="font-semibold text-slate-800">
-                      Danh sách SKU áp dụng
-                    </h3>
-
+                <div className="overflow-hidden rounded-xl border border-slate-200">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-4">
+                    <div>
+                      <h3 className="font-semibold text-slate-800">
+                        Danh sách SKU áp dụng
+                      </h3>
+                      <p className="mt-1 text-xs text-slate-500">
+                        {selectedPromotion._count.promotion_skus} SKU trong chương trình
+                      </p>
+                    </div>
                     <button
                       type="button"
                       disabled
@@ -1228,26 +1672,50 @@ export default function ManagePromotionPage() {
                     </button>
                   </div>
 
-                  <div className="p-5">
-                    <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-5">
-                      <p className="text-sm font-medium text-indigo-600">
-                        Tổng số SKU áp dụng
-                      </p>
-
-                      <p className="mt-2 text-3xl font-bold text-indigo-700">
-                        {
-                          selectedPromotion._count
-                            .promotion_skus
-                        }
-                      </p>
+                  {selectedSkus === null ? (
+                    <div role="alert" className="m-5 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+                      API chưa trả về danh sách SKU. Vui lòng cập nhật Promotion Service và làm mới dữ liệu.
                     </div>
-
-                    <p className="mt-4 text-center text-sm text-slate-400">
-                      {selectedPromotion._count.promotion_skus === 0
-                        ? "Chưa có SKU nào được thêm vào chương trình."
-                        : "Danh sách SKU chi tiết chưa được hỗ trợ bởi API hiện tại."}
-                    </p>
-                  </div>
+                  ) : selectedSkus.length === 0 ? (
+                    <div className="flex min-h-[150px] flex-col items-center justify-center gap-2 p-5 text-center">
+                      <p className="font-medium text-slate-700">Chưa có SKU áp dụng</p>
+                      <p className="text-sm text-slate-500">Chương trình chưa có sản phẩm được thêm vào.</p>
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[640px] text-left text-sm">
+                        <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+                          <tr>
+                            <th scope="col" className="px-5 py-3">STT</th>
+                            <th scope="col" className="px-5 py-3">SKU</th>
+                            <th scope="col" className="px-5 py-3">Loại giảm giá</th>
+                            <th scope="col" className="px-5 py-3 text-right">Mức giảm</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {selectedSkus.map((sku, index) => (
+                            <tr key={sku.promotion_sku_id} className="hover:bg-slate-50">
+                              <td className="px-5 py-4 text-slate-500">{index + 1}</td>
+                              <td className="px-5 py-4 font-mono text-xs font-semibold text-slate-800">
+                                {sku.promotion_sku_sku}
+                              </td>
+                              <td className="whitespace-nowrap px-5 py-4">
+                                <span className="rounded-md bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700">
+                                  {sku.promotion_discount_type.promotion_discount_type_name}
+                                </span>
+                              </td>
+                              <td className="whitespace-nowrap px-5 py-4 text-right font-semibold text-emerald-700">
+                                {formatDiscountValue(
+                                  sku.promotion_sku_discount_value,
+                                  sku.promotion_discount_type.promotion_discount_type_code,
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1257,13 +1725,16 @@ export default function ManagePromotionPage() {
 
               {selectedPromotion.promotion_type
                 .promotion_type_code === "COUPON" && (
-                <div className="rounded-xl border border-slate-200">
-
-                  <div className="flex items-center justify-between gap-3 rounded-t-xl border-b border-slate-200 bg-slate-50 px-5 py-4">
-                    <h3 className="font-semibold text-slate-800">
-                      Danh sách mã giảm giá
-                    </h3>
-
+                <div className="overflow-hidden rounded-xl border border-slate-200">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-4">
+                    <div>
+                      <h3 className="font-semibold text-slate-800">
+                        Danh sách mã giảm giá
+                      </h3>
+                      <p className="mt-1 text-xs text-slate-500">
+                        {selectedPromotion._count.promotion_coupons} mã trong chương trình
+                      </p>
+                    </div>
                     <button
                       type="button"
                       disabled
@@ -1274,27 +1745,93 @@ export default function ManagePromotionPage() {
                     </button>
                   </div>
 
-                  <div className="p-5">
-                    <div className="rounded-xl border border-purple-200 bg-purple-50 p-5">
-                      <p className="text-sm font-medium text-purple-600">
-                        Tổng số mã giảm giá
-                      </p>
-
-                      <p className="mt-2 text-3xl font-bold text-purple-700">
-                        {
-                          selectedPromotion._count
-                            .promotion_coupons
-                        }
-                      </p>
+                  {selectedCoupons === null ? (
+                    <div role="alert" className="m-5 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+                      API chưa trả về danh sách Coupon. Vui lòng cập nhật Promotion Service và làm mới dữ liệu.
                     </div>
+                  ) : selectedCoupons.length === 0 ? (
+                    <div className="flex min-h-[150px] flex-col items-center justify-center gap-2 p-5 text-center">
+                      <p className="font-medium text-slate-700">Chưa có mã giảm giá</p>
+                      <p className="text-sm text-slate-500">Chương trình chưa có mã coupon được thêm vào.</p>
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full min-w-[960px] text-left text-sm">
+                        <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+                          <tr>
+                            <th scope="col" className="px-4 py-3">Mã Coupon</th>
+                            <th scope="col" className="px-4 py-3">Loại giảm giá</th>
+                            <th scope="col" className="px-4 py-3 text-right">Mức giảm</th>
+                            <th scope="col" className="px-4 py-3 text-right">Đơn tối thiểu</th>
+                            <th scope="col" className="px-4 py-3 text-right">Giảm tối đa</th>
+                            <th scope="col" className="min-w-[150px] px-4 py-3">Lượt sử dụng</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {selectedCoupons.map((coupon) => {
+                            const used = coupon.promotion_coupon_used_count;
+                            const limit = coupon.promotion_coupon_usage_limit;
+                            const remaining = Math.max(0, limit - used);
+                            const exhausted = used >= limit;
+                            const usagePercent = limit > 0
+                              ? Math.min(100, Math.max(0, (used / limit) * 100))
+                              : 0;
 
-                    <p className="mt-4 text-center text-sm text-slate-400">
-                      {selectedPromotion._count
-                        .promotion_coupons === 0
-                        ? "Chưa có mã giảm giá nào trong chương trình."
-                        : "Danh sách coupon chi tiết chưa được hỗ trợ bởi API hiện tại."}
-                    </p>
-                  </div>
+                            return (
+                              <tr key={coupon.promotion_coupon_id} className="hover:bg-slate-50">
+                                <td className="px-4 py-4">
+                                  <span className="break-all rounded-md bg-purple-50 px-2.5 py-1.5 font-mono text-xs font-bold text-purple-700">
+                                    {coupon.promotion_coupon_code}
+                                  </span>
+                                </td>
+                                <td className="whitespace-nowrap px-4 py-4 text-slate-600">
+                                  {coupon.promotion_discount_type.promotion_discount_type_name}
+                                </td>
+                                <td className="whitespace-nowrap px-4 py-4 text-right font-semibold text-emerald-700">
+                                  {formatDiscountValue(
+                                    coupon.promotion_coupon_value,
+                                    coupon.promotion_discount_type.promotion_discount_type_code,
+                                  )}
+                                </td>
+                                <td className="whitespace-nowrap px-4 py-4 text-right text-slate-700">
+                                  {formatCurrency(coupon.promotion_coupon_min_order_value)}
+                                </td>
+                                <td className="whitespace-nowrap px-4 py-4 text-right text-slate-700">
+                                  {coupon.promotion_coupon_max_discount_value === null
+                                    ? <span className="text-xs text-slate-500">Không giới hạn</span>
+                                    : formatCurrency(coupon.promotion_coupon_max_discount_value)}
+                                </td>
+                                <td className="px-4 py-4">
+                                  <div className="flex items-center justify-between gap-2 text-xs">
+                                    <span className="font-semibold text-slate-700">
+                                      {NUMBER_FORMATTER.format(used)} / {NUMBER_FORMATTER.format(limit)}
+                                    </span>
+                                  </div>
+                                  <div
+                                    role="progressbar"
+                                    aria-label={`Lượt sử dụng mã ${coupon.promotion_coupon_code}`}
+                                    aria-valuemin={0}
+                                    aria-valuemax={100}
+                                    aria-valuenow={Math.round(usagePercent)}
+                                    aria-valuetext={`${used} trên ${limit} lượt`}
+                                    className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100"
+                                  >
+                                    <div
+                                      className={`h-full rounded-full ${exhausted ? "bg-red-500" : "bg-emerald-500"}`}
+                                      style={{ width: `${usagePercent}%` }}
+                                    />
+                                  </div>
+                                  <p className={`mt-1.5 text-xs ${exhausted ? "font-medium text-red-600" : "text-slate-500"}`}>
+                                    {exhausted ? "Hết lượt sử dụng" : `Còn ${NUMBER_FORMATTER.format(remaining)} lượt`}
+                                  </p>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               )}
 

@@ -28,4 +28,20 @@ export const adminPromotionService = {
 
     return response.data;
   },
+
+  // 2. (POST) CREATE PROMOTION
+  async createPromotion(payload: {
+    promotion_name: string;
+    promotion_description: string;
+    promotion_start_at: string;
+    promotion_end_at: string;
+    promotion_promotion_type_id: number;
+  }) {
+    const response = await adminAxios.post(
+      `${PROMOTION_SERVICE_URL}/promotion`,
+      payload,
+    );
+
+    return response.data;
+  },
 };

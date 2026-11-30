@@ -123,6 +123,10 @@ export class PromotionListService {
           where,
 
           include: {
+            // =====================================
+            // PROMOTION TYPE
+            // =====================================
+
             promotion_type: {
               select: {
                 promotion_type_id: true,
@@ -131,6 +135,10 @@ export class PromotionListService {
               },
             },
 
+            // =====================================
+            // PROMOTION STATUS
+            // =====================================
+
             promotion_status: {
               select: {
                 promotion_status_id: true,
@@ -138,6 +146,50 @@ export class PromotionListService {
                 promotion_status_name: true,
               },
             },
+
+            // =====================================
+            // PROMOTION SKU
+            // =====================================
+
+            promotion_skus: {
+              include: {
+                promotion_discount_type: {
+                  select: {
+                    promotion_discount_type_id: true,
+                    promotion_discount_type_code: true,
+                    promotion_discount_type_name: true,
+                  },
+                },
+              },
+
+              orderBy: {
+                promotion_sku_id: 'asc',
+              },
+            },
+
+            // =====================================
+            // PROMOTION COUPON
+            // =====================================
+
+            promotion_coupons: {
+              include: {
+                promotion_discount_type: {
+                  select: {
+                    promotion_discount_type_id: true,
+                    promotion_discount_type_code: true,
+                    promotion_discount_type_name: true,
+                  },
+                },
+              },
+
+              orderBy: {
+                promotion_coupon_id: 'asc',
+              },
+            },
+
+            // =====================================
+            // COUNT SKU AND COUPON
+            // =====================================
 
             _count: {
               select: {
