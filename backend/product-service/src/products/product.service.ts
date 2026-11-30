@@ -4,6 +4,7 @@ import { Model, Types } from 'mongoose';
 import { Product, ProductDocument } from './schemas/product.schema';
 import { Category, CategoryDocument } from './schemas/category.schema';
 import { Brand, BrandDocument } from './schemas/brand.schema';
+import { RedisService } from '../redis/redis.service';
 
 @Injectable()
 export class ProductService {
@@ -17,23 +18,140 @@ export class ProductService {
 
     @InjectModel(Brand.name)
     private readonly brandModel: Model<BrandDocument>,
+
+    private readonly redisService: RedisService,
   ) {}
 
-  // 1. GET -> product list by category slug 
-  async getProductListByCategorySlug(categorySlug: string, brandSlug?: string): Promise<{ category: Category; products: Product[] }> {
-    const category = await this.categoryModel.findOne({ slug: categorySlug }).lean().exec();
+  // // 1. GET -> product list by category slug 
+  // async getProductListByCategorySlug(categorySlug: string, brandSlug?: string): Promise<{ category: Category; products: Product[] }> {
+  //   const category = await this.categoryModel.findOne({ slug: categorySlug }).lean().exec();
 
-    if (!category) {
-      throw new NotFoundException(
-        `Không tìm thấy danh mục có slug '${categorySlug}'`,
-      );
+  //   if (!category) {
+  //     throw new NotFoundException(
+  //       `Không tìm thấy danh mục có slug '${categorySlug}'`,
+  //     );
+  //   }
+
+  //   const filter: any = {categoryId: category.id};
+
+  //   // Nếu có brand thì lọc thêm brand
+  //   if (brandSlug) {
+  //     const brand = await this.brandModel.findOne({slug: brandSlug, categoryId: category.id}).lean().exec();
+
+  //     if (!brand) {
+  //       throw new NotFoundException(
+  //         `Không tìm thấy thương hiệu có slug '${brandSlug}'`,
+  //       );
+  //     }
+
+  //     filter.brandId = brand.id;
+  //   }
+
+  //   const products = await this.productModel.find(filter).lean().exec();
+
+  //   return {
+  //     category,
+  //     products,
+  //   };
+  // }
+  // 1. GET -> product list by category slug
+  async getProductListByCategorySlug(
+    categorySlug: string,
+    brandSlug?: string,
+  ): Promise<{ category: Category; products: Product[] }> {
+
+    const cacheKey = `product:list:${categorySlug}`;
+    const TTL = 300; // 5 phút
+
+    type ProductListCache = {
+      category: Category;
+      products: Product[];
+      brands: {
+        id: Product['brandId'];
+        slug: string;
+      }[];
+    };
+
+    let data: ProductListCache | null = null;
+
+    // 1. GET DATA FROM REDIS
+    try {
+      const cachedData = await this.redisService.get(cacheKey);
+
+      if (cachedData !== null) {
+        data = JSON.parse(cachedData);
+
+        console.log(`[CACHE HIT] ${cacheKey}`);
+      }
+    } catch {
+      console.warn(`[REDIS UNAVAILABLE] ${cacheKey}`);
     }
 
-    const filter: any = {categoryId: category.id};
+    // 2. CACHE MISS -> QUERY MONGODB
+    if (!data) {
+      console.log(`[CACHE MISS] ${cacheKey}`);
 
-    // Nếu có brand thì lọc thêm brand
+      const category = await this.categoryModel
+        .findOne({ slug: categorySlug })
+        .lean()
+        .exec();
+
+      if (!category) {
+        throw new NotFoundException(
+          `Không tìm thấy danh mục có slug '${categorySlug}'`,
+        );
+      }
+
+      // Lấy toàn bộ sản phẩm và thương hiệu thuộc danh mục
+      const [products, brands] = await Promise.all([
+        this.productModel
+          .find({ categoryId: category.id })
+          .select({
+            _id: 0,
+            image: 1,
+            name: 1,
+            slug: 1,
+            brandId: 1,
+            categoryId: 1,
+            screenTech: 1,
+            screenSize: 1,
+            variants: 1,
+          })
+          .lean()
+          .exec(),
+
+        this.brandModel
+          .find({ categoryId: category.id })
+          .select('id slug -_id')
+          .lean()
+          .exec(),
+      ]);
+
+      data = {
+        category,
+        products,
+        brands,
+      };
+
+      // 3. SAVE DATA TO REDIS
+      try {
+        await this.redisService.set(
+          cacheKey,
+          JSON.stringify(data),
+          TTL,
+        );
+
+        console.log(`[CACHE SET] ${cacheKey}`);
+      } catch {
+        console.warn(`[CACHE SET FAILED] ${cacheKey}`);
+      }
+    }
+
+    // 4. FILTER BY BRAND
     if (brandSlug) {
-      const brand = await this.brandModel.findOne({slug: brandSlug, categoryId: category.id}).lean().exec();
+      const brand = data.brands.find(
+        (brand) => brand.slug === brandSlug,
+      );
 
       if (!brand) {
         throw new NotFoundException(
@@ -41,14 +159,18 @@ export class ProductService {
         );
       }
 
-      filter.brandId = brand.id;
+      return {
+        category: data.category,
+        products: data.products.filter(
+          (product) => product.brandId === brand.id,
+        ),
+      };
     }
 
-    const products = await this.productModel.find(filter).lean().exec();
-
+    // 5. RETURN ALL PRODUCTS BY CATEGORY
     return {
-      category,
-      products,
+      category: data.category,
+      products: data.products,
     };
   }
 
