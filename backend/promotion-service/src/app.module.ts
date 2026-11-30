@@ -7,6 +7,7 @@ import { DirectDiscountModule } from './promotion/direct_discount/direct_discoun
 import { CouponModule } from './promotion/coupon/coupon.module';
 import { PromotionListModule } from './promotion/promotion_list/promotion_list.module';
 import { PromotionListAdminModule } from './admin_session/promotion_list/promotion_list.module';
+import { CreatePromotionModule } from './admin_session/create_promotion/create_promotion.module';
 
 @Module({
   imports: [
@@ -24,6 +25,7 @@ import { PromotionListAdminModule } from './admin_session/promotion_list/promoti
 
     // ADMIN-SESSION
     PromotionListAdminModule,
+    CreatePromotionModule,
   ],
 
   controllers: [],
