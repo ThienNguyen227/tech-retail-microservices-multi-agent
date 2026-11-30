@@ -155,6 +155,28 @@ type DeletePromotionSkuResponse = {
   data: Promotion;
 };
 
+type CouponForm = {
+  code: string;
+  discountTypeId: number | "";
+  value: string;
+  minOrder: string;
+  maxDiscount: string;
+  usageLimit: string;
+};
+
+type CouponDialogState =
+  | { mode: "add"; promotionId: number }
+  | { mode: "edit" | "delete"; promotionId: number; coupon: PromotionCoupon };
+
+type CouponMutationResponse = {
+  success: boolean;
+  message: string;
+  addedCouponId?: number;
+  updatedCouponId?: number;
+  deletedCouponId?: number;
+  data: Promotion;
+};
+
 type PromotionListResponse = {
   success: boolean;
   message: string;
@@ -178,6 +200,11 @@ const DISCOUNT_TYPE_OPTIONS = [
   { id: 2, label: "Giảm số tiền cố định (VND)" },
 ] as const;
 const MAX_SKU_ROWS = 500;
+const MAX_COUPON_DECIMAL = 9999999999999.99;
+const MAX_COUPON_USAGE = 2147483647;
+const INITIAL_COUPON_FORM: CouponForm = {
+  code: "", discountTypeId: "", value: "", minOrder: "0", maxDiscount: "", usageLimit: "",
+};
 
 const INITIAL_CREATE_FORM: CreatePromotionForm = {
   promotion_name: "",
@@ -410,6 +437,18 @@ export default function ManagePromotionPage() {
   const restoreDeleteSkuFocusRef = useRef<number | null>(null);
   const deletingSkuId = deleteSkuState?.sku.promotion_sku_id ?? null;
 
+  // ADD / UPDATE / DELETE PROMOTION COUPON
+  const [couponDialog, setCouponDialog] = useState<CouponDialogState | null>(null);
+  const [couponForm, setCouponForm] = useState<CouponForm>({ ...INITIAL_COUPON_FORM });
+  const [couponBusy, setCouponBusy] = useState(false);
+  const [couponError, setCouponError] = useState("");
+  const [couponNeedsRefresh, setCouponNeedsRefresh] = useState(false);
+  const couponBusyRef = useRef(false);
+  const couponDialogRef = useRef<HTMLDivElement>(null);
+  const couponCodeRef = useRef<HTMLInputElement>(null);
+  const couponCancelRef = useRef<HTMLButtonElement>(null);
+  const restoreCouponFocusRef = useRef<string | null>(null);
+
   // ==========================================================
   // 4.2. FETCH PROMOTION LIST
   // ==========================================================
@@ -641,7 +680,7 @@ export default function ManagePromotionPage() {
   // ==========================================================
 
   function handleRefresh() {
-    if (creatingRef.current || updatingRef.current || addingSkusRef.current || updatingSkuRef.current || deletingSkuRef.current || editState || showCreateModal || addSkuPromotionId !== null || editSkuState || deleteSkuState) return;
+    if (creatingRef.current || updatingRef.current || addingSkusRef.current || updatingSkuRef.current || deletingSkuRef.current || editState || showCreateModal || addSkuPromotionId !== null || editSkuState || deleteSkuState || couponDialog || couponBusyRef.current) return;
     setCurrentPage(1);
     setReloadKey((previous) => previous + 1);
   }
@@ -1265,6 +1304,170 @@ export default function ManagePromotionPage() {
     }
   }, [deletingSkuId, selectedPromotionId]);
 
+  // ==========================================================
+  // ADD / UPDATE / DELETE PROMOTION COUPON
+  // ==========================================================
+
+  function handleOpenCoupon(promotion: Promotion, mode: "add" | "edit" | "delete", coupon?: PromotionCoupon) {
+    if (loading || creatingRef.current || updatingRef.current || addingSkusRef.current ||
+        updatingSkuRef.current || deletingSkuRef.current || couponBusyRef.current ||
+        showCreateModal || editState || addSkuPromotionId !== null || editSkuState || deleteSkuState || couponDialog ||
+        !canEditPromotion(promotion) || promotion.promotion_type.promotion_type_code !== "COUPON" ||
+        !Array.isArray(promotion.promotion_coupons)) return;
+    if (mode !== "add" && (!coupon || coupon.promotion_coupon_promotion_id !== promotion.promotion_id ||
+        coupon.promotion_coupon_used_count !== 0)) return;
+
+    detailScrollRef.current = detailBodyRef.current?.scrollTop ?? 0;
+    restoreCouponFocusRef.current = mode === "add" ? "add-promotion-coupon" : `${mode}-promotion-coupon-${coupon!.promotion_coupon_id}`;
+    setSelectedPromotionId(promotion.promotion_id);
+    setCouponForm(mode !== "add" && coupon ? {
+      code: coupon.promotion_coupon_code,
+      discountTypeId: coupon.promotion_coupon_promotion_discount_type_id,
+      value: String(coupon.promotion_coupon_value),
+      minOrder: String(coupon.promotion_coupon_min_order_value),
+      maxDiscount: coupon.promotion_coupon_max_discount_value === null ? "" : String(coupon.promotion_coupon_max_discount_value),
+      usageLimit: String(coupon.promotion_coupon_usage_limit),
+    } : { ...INITIAL_COUPON_FORM });
+    setCouponError("");
+    setCouponNeedsRefresh(false);
+    setSuccessMessage("");
+    if (mode === "add") setCouponDialog({ mode, promotionId: promotion.promotion_id });
+    else if (coupon) setCouponDialog({ mode, promotionId: promotion.promotion_id, coupon });
+  }
+
+  function handleCloseCoupon() {
+    if (couponBusyRef.current) return;
+    if (couponNeedsRefresh) {
+      setSelectedPromotionId(null);
+      restoreCouponFocusRef.current = null;
+      setLoading(true);
+      setReloadKey((previous) => previous + 1);
+    }
+    setCouponDialog(null);
+    setCouponError("");
+    setCouponNeedsRefresh(false);
+  }
+
+  function updateCouponForm<K extends keyof CouponForm>(field: K, value: CouponForm[K]) {
+    if (couponBusyRef.current || couponNeedsRefresh) return;
+    setCouponForm((previous) => ({ ...previous, [field]: value }));
+    setCouponError("");
+  }
+
+  async function handleSubmitCoupon(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!couponDialog || couponBusyRef.current || couponNeedsRefresh) return;
+    setCouponError("");
+    const { mode, promotionId } = couponDialog;
+    const promotion = promotions.find((item) => item.promotion_id === promotionId);
+    const original = couponDialog.mode === "add" ? null : couponDialog.coupon;
+    const couponId = original?.promotion_coupon_id;
+    const current = promotion?.promotion_coupons?.find((item) => item.promotion_coupon_id === couponId);
+    if (!promotion || !canEditPromotion(promotion) || promotion.promotion_type.promotion_type_code !== "COUPON" ||
+        !Array.isArray(promotion.promotion_coupons) || (mode !== "add" && (!current || current.promotion_coupon_used_count !== 0))) {
+      setCouponError("Coupon hoặc chương trình không còn cho phép thao tác. Vui lòng làm mới dữ liệu.");
+      setCouponNeedsRefresh(true);
+      return;
+    }
+
+    const code = couponForm.code.trim();
+    const typeId = couponForm.discountTypeId;
+    const value = Number(couponForm.value.trim());
+    const minOrder = Number(couponForm.minOrder.trim());
+    const maxRaw = couponForm.maxDiscount.trim();
+    const maxDiscount = maxRaw === "" ? null : Number(maxRaw);
+    const usageLimit = Number(couponForm.usageLimit.trim());
+    const decimalValid = (raw: string, allowZero = false) => {
+      const number = Number(raw.trim());
+      return /^\d+(?:\.\d{1,2})?$/.test(raw.trim()) && Number.isFinite(number) &&
+        (allowZero ? number >= 0 : number > 0) && number <= MAX_COUPON_DECIMAL;
+    };
+
+    if (mode !== "delete") {
+      if (!code) { setCouponError("Vui lòng nhập mã Coupon."); return; }
+      if (promotions.some((item) => item.promotion_coupons?.some((entry) =>
+          entry.promotion_coupon_code === code && entry.promotion_coupon_id !== couponId))) {
+        setCouponError("Mã Coupon đã tồn tại trong hệ thống."); return;
+      }
+      if (typeof typeId !== "number" || !DISCOUNT_TYPE_OPTIONS.some((item) => item.id === typeId)) {
+        setCouponError("Vui lòng chọn loại giảm giá."); return;
+      }
+      if (!decimalValid(couponForm.value)) { setCouponError("Mức giảm phải lớn hơn 0, tối đa 13 chữ số phần nguyên và 2 chữ số thập phân."); return; }
+      if (typeId === 1 && value > 100) { setCouponError("Mức giảm phần trăm không được vượt quá 100%."); return; }
+      if (!decimalValid(couponForm.minOrder, true)) { setCouponError("Giá trị đơn tối thiểu phải từ 0 trở lên, tối đa 13 chữ số phần nguyên và 2 chữ số thập phân."); return; }
+      if (maxRaw !== "" && !decimalValid(maxRaw)) { setCouponError("Mức giảm tối đa phải lớn hơn 0 hoặc để trống nếu không giới hạn."); return; }
+      if (!/^\d+$/.test(couponForm.usageLimit.trim()) || !Number.isInteger(usageLimit) || usageLimit < 1 || usageLimit > MAX_COUPON_USAGE) {
+        setCouponError("Giới hạn sử dụng phải là số nguyên từ 1 đến 2.147.483.647."); return;
+      }
+      if (original && code === original.promotion_coupon_code && typeId === original.promotion_coupon_promotion_discount_type_id &&
+          value === Number(original.promotion_coupon_value) && minOrder === Number(original.promotion_coupon_min_order_value) &&
+          maxDiscount === (original.promotion_coupon_max_discount_value === null ? null : Number(original.promotion_coupon_max_discount_value)) &&
+          usageLimit === original.promotion_coupon_usage_limit) {
+        setCouponError("Bạn chưa thay đổi thông tin Coupon nào."); return;
+      }
+    }
+
+    couponBusyRef.current = true;
+    setCouponBusy(true);
+    try {
+      let response: CouponMutationResponse;
+      if (mode === "delete") {
+        response = await adminPromotionService.deletePromotionCoupon(couponId!);
+      } else {
+        // Gửi đầy đủ các trường có thể chỉnh sửa, không gửi used_count hay promotion_id.
+        // null là bỏ giới hạn mức giảm tối đa.
+        const payload = {
+          promotion_coupon_code: code,
+          promotion_coupon_value: value,
+          promotion_coupon_min_order_value: minOrder,
+          promotion_coupon_max_discount_value: maxDiscount,
+          promotion_coupon_usage_limit: usageLimit,
+          promotion_coupon_promotion_discount_type_id: Number(typeId),
+        };
+        response = mode === "add"
+          ? await adminPromotionService.addPromotionCoupon(promotionId, payload)
+          : await adminPromotionService.updatePromotionCoupon(couponId!, payload);
+      }
+      if (response?.success !== true) throw new Error(response?.message || "Không thể thực hiện thao tác Coupon.");
+      const updated = response.data;
+      if (updated?.promotion_id !== promotionId || !Array.isArray(updated.promotion_coupons) ||
+          !Array.isArray(updated.promotion_skus) || !updated.promotion_type || !updated.promotion_status ||
+          !updated._count || updated._count.promotion_coupons !== updated.promotion_coupons.length ||
+          (mode === "delete" ? response.deletedCouponId !== couponId || updated.promotion_coupons.some((item) => item.promotion_coupon_id === couponId)
+            : !updated.promotion_coupons.some((item) => item.promotion_coupon_id === (mode === "add" ? response.addedCouponId : couponId) && item.promotion_coupon_code === code))) {
+        setCouponNeedsRefresh(true);
+        setCouponError("Backend báo thành công nhưng dữ liệu trả về không đầy đủ. Vui lòng làm mới danh sách trước khi thử lại.");
+        return;
+      }
+      setPromotions((previous) => previous.map((item) => item.promotion_id === promotionId ? updated : item));
+      setCouponDialog(null);
+      setCouponError("");
+      setSuccessMessage(response.message || (mode === "add" ? "Thêm Coupon thành công." : mode === "edit" ? "Cập nhật Coupon thành công." : "Xóa Coupon thành công."));
+    } catch (error) {
+      const status = (error as { response?: { status?: number } } | null)?.response?.status;
+      setCouponError(getErrorMessage(error, "Không thể thực hiện thao tác Coupon."));
+      // Không lặp lại thao tác khi kết quả không chắc chắn; 409 của thêm/sửa có thể là mã trùng.
+      if (status === undefined || status >= 500 || status === 404 || (mode === "delete" && status === 409)) setCouponNeedsRefresh(true);
+    } finally {
+      couponBusyRef.current = false;
+      setCouponBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (couponDialog) {
+      if (couponDialog.mode === "delete") couponCancelRef.current?.focus();
+      else couponCodeRef.current?.focus();
+      return;
+    }
+    if (restoreCouponFocusRef.current && selectedPromotionId !== null) {
+      if (detailBodyRef.current) detailBodyRef.current.scrollTop = detailScrollRef.current;
+      const trigger = document.getElementById(restoreCouponFocusRef.current);
+      restoreCouponFocusRef.current = null;
+      (trigger ?? document.getElementById("add-promotion-coupon") ?? document.getElementById("close-promotion-detail"))?.focus({ preventScroll: true });
+    }
+  }, [couponDialog, selectedPromotionId]);
+
   // TỰ ĐỘNG ẨN THÔNG BÁO THÀNH CÔNG
   useEffect(() => {
     if (!successMessage) return;
@@ -1298,11 +1501,23 @@ export default function ManagePromotionPage() {
 
   // CLOSE MODALS WITH ESC / LOCK BODY SCROLL
   useEffect(() => {
-    if (selectedPromotionId === null && !showCreateModal && !editState && addSkuPromotionId === null && editingSkuId === null && deletingSkuId === null) return;
+    if (selectedPromotionId === null && !showCreateModal && !editState && addSkuPromotionId === null && editingSkuId === null && deletingSkuId === null && !couponDialog) return;
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
-        if (deletingSkuId !== null) {
+        if (couponDialog) {
+          if (!couponBusyRef.current) {
+            if (couponNeedsRefresh) {
+              setSelectedPromotionId(null);
+              restoreCouponFocusRef.current = null;
+              setLoading(true);
+              setReloadKey((previous) => previous + 1);
+            }
+            setCouponDialog(null);
+            setCouponError("");
+            setCouponNeedsRefresh(false);
+          }
+        } else if (deletingSkuId !== null) {
           if (!deletingSkuRef.current) {
             if (deleteSkuNeedsRefresh) {
               setSelectedPromotionId(null);
@@ -1342,7 +1557,7 @@ export default function ManagePromotionPage() {
       }
 
       // Giữ Tab focus bên trong modal tạo hoặc chỉnh sửa chương trình.
-      const dialog = deletingSkuId !== null ? deleteSkuDialogRef.current : editingSkuId !== null ? editSkuDialogRef.current : addSkuPromotionId !== null ? addSkuDialogRef.current : editState ? editDialogRef.current : showCreateModal ? createDialogRef.current : null;
+      const dialog = couponDialog ? couponDialogRef.current : deletingSkuId !== null ? deleteSkuDialogRef.current : editingSkuId !== null ? editSkuDialogRef.current : addSkuPromotionId !== null ? addSkuDialogRef.current : editState ? editDialogRef.current : showCreateModal ? createDialogRef.current : null;
       if (event.key === "Tab" && dialog) {
         const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(
           'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]',
@@ -1373,7 +1588,7 @@ export default function ManagePromotionPage() {
       window.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = previousOverflow;
     };
-  }, [selectedPromotionId, showCreateModal, editState, addSkuPromotionId, editingSkuId, deletingSkuId, deleteSkuNeedsRefresh]);
+  }, [selectedPromotionId, showCreateModal, editState, addSkuPromotionId, editingSkuId, deletingSkuId, deleteSkuNeedsRefresh, couponDialog, couponNeedsRefresh]);
 
   // ==========================================================
   // 5. RENDER
@@ -2534,6 +2749,130 @@ export default function ManagePromotionPage() {
         </div>
       )}
 
+      {/* ==================================================
+          ADD / UPDATE / DELETE PROMOTION COUPON MODALS
+      ================================================== */}
+      {couponDialog && selectedPromotion && (
+        <div onClick={handleCloseCoupon} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div ref={couponDialogRef} tabIndex={-1} role={couponDialog.mode === "delete" ? "alertdialog" : "dialog"}
+            aria-modal="true" aria-labelledby="coupon-dialog-title" onClick={(event) => event.stopPropagation()}
+            className={`flex max-h-[90vh] w-full ${couponDialog.mode === "delete" ? "max-w-lg" : "max-w-2xl"} flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none`}>
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-6 py-5">
+              <div className="min-w-0">
+                <h2 id="coupon-dialog-title" className="text-xl font-bold text-slate-900">
+                  {couponDialog.mode === "add" ? "Thêm Coupon" : couponDialog.mode === "edit" ? "Chỉnh sửa Coupon" : "Xác nhận xóa Coupon"}
+                </h2>
+                <p className="mt-1 break-words text-sm text-slate-500">#{selectedPromotion.promotion_id} — {selectedPromotion.promotion_name}</p>
+              </div>
+              <button type="button" aria-label="Đóng modal Coupon" onClick={handleCloseCoupon} disabled={couponBusy}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-2xl text-slate-500 hover:bg-slate-100 disabled:opacity-40">×</button>
+            </div>
+            <form noValidate onSubmit={handleSubmitCoupon} aria-busy={couponBusy} className="flex min-h-0 flex-1 flex-col">
+              <div className="min-h-0 flex-1 space-y-5 overflow-y-auto p-6">
+                {couponDialog.mode === "delete" ? (
+                  <>
+                    <p className="text-sm leading-6 text-slate-700">Bạn có chắc chắn muốn xóa mã giảm giá này khỏi chương trình không? Thao tác này không thể hoàn tác.</p>
+                    <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                      <div>
+                        <p className="text-xs font-medium text-slate-500">Mã Coupon</p>
+                        <p className="mt-1 break-all font-mono text-lg font-bold text-purple-700">{couponDialog.coupon.promotion_coupon_code}</p>
+                      </div>
+                      <div className="grid grid-cols-2 gap-4 text-sm">
+                        <div><p className="text-xs text-slate-500">Mức giảm</p><p className="mt-1 font-semibold text-emerald-700">{formatDiscountValue(couponDialog.coupon.promotion_coupon_value, couponDialog.coupon.promotion_discount_type.promotion_discount_type_code)}</p></div>
+                        <div><p className="text-xs text-slate-500">Đơn tối thiểu</p><p className="mt-1 font-semibold text-slate-700">{formatCurrency(couponDialog.coupon.promotion_coupon_min_order_value)}</p></div>
+                        <div><p className="text-xs text-slate-500">Mức giảm tối đa</p><p className="mt-1 font-semibold text-slate-700">{couponDialog.coupon.promotion_coupon_max_discount_value === null ? "Không giới hạn" : formatCurrency(couponDialog.coupon.promotion_coupon_max_discount_value)}</p></div>
+                        <div><p className="text-xs text-slate-500">Lượt sử dụng</p><p className="mt-1 font-semibold text-slate-700">{couponDialog.coupon.promotion_coupon_used_count} / {couponDialog.coupon.promotion_coupon_usage_limit}</p></div>
+                      </div>
+                    </div>
+                    {selectedPromotion._count.promotion_coupons === 1 && (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">Đây là Coupon cuối cùng. Sau khi xóa, chương trình sẽ không còn mã giảm giá.</div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <p className="text-sm text-slate-500">{couponDialog.mode === "add" ? "Tạo một mã giảm giá mới cho chương trình." : "Thay đổi mã và điều kiện áp dụng của Coupon chưa được sử dụng."}</p>
+                    <fieldset disabled={couponBusy || couponNeedsRefresh} className="space-y-4 disabled:opacity-70">
+                      <div>
+                        <label htmlFor="coupon-code" className="mb-2 block text-sm font-semibold text-slate-700">Mã Coupon <span className="text-red-500">*</span></label>
+                        <input ref={couponCodeRef} id="coupon-code" type="text" autoComplete="off" required value={couponForm.code}
+                          onChange={(event) => updateCouponForm("code", event.target.value)} placeholder="Ví dụ: NOEL2026"
+                          className="h-11 w-full rounded-lg border border-slate-300 px-3 font-mono text-sm text-slate-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+                        <p className="mt-1 text-xs text-slate-500">Mã phải duy nhất trong hệ thống. Giữ nguyên chữ hoa/thường.</p>
+                      </div>
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div>
+                          <label htmlFor="coupon-discount-type" className="mb-2 block text-sm font-semibold text-slate-700">Loại giảm giá <span className="text-red-500">*</span></label>
+                          <select id="coupon-discount-type" required value={couponForm.discountTypeId}
+                            onChange={(event) => updateCouponForm("discountTypeId", event.target.value === "" ? "" : Number(event.target.value))}
+                            className="h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus:border-blue-500">
+                            <option value="">Chọn loại giảm giá</option>
+                            {DISCOUNT_TYPE_OPTIONS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                          </select>
+                        </div>
+                        <div>
+                          <label htmlFor="coupon-value" className="mb-2 block text-sm font-semibold text-slate-700">Mức giảm {couponForm.discountTypeId === 1 ? "(%)" : couponForm.discountTypeId === 2 ? "(VND)" : ""} <span className="text-red-500">*</span></label>
+                          <input id="coupon-value" type="number" min="0.01" max={couponForm.discountTypeId === 1 ? 100 : MAX_COUPON_DECIMAL} step="0.01" required value={couponForm.value}
+                            onChange={(event) => updateCouponForm("value", event.target.value)} placeholder={couponForm.discountTypeId === 1 ? "10" : "500000"}
+                            className="h-11 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+                        </div>
+                        <div>
+                          <label htmlFor="coupon-min-order" className="mb-2 block text-sm font-semibold text-slate-700">Đơn hàng tối thiểu (VND) <span className="text-red-500">*</span></label>
+                          <input id="coupon-min-order" type="number" min="0" max={MAX_COUPON_DECIMAL} step="0.01" required value={couponForm.minOrder}
+                            onChange={(event) => updateCouponForm("minOrder", event.target.value)} placeholder="0"
+                            className="h-11 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+                          <p className="mt-1 text-xs text-slate-500">0 nếu không yêu cầu giá trị đơn tối thiểu.</p>
+                        </div>
+                        <div>
+                          <label htmlFor="coupon-max-discount" className="mb-2 block text-sm font-semibold text-slate-700">Mức giảm tối đa (VND)</label>
+                          <input id="coupon-max-discount" type="number" min="0.01" max={MAX_COUPON_DECIMAL} step="0.01" value={couponForm.maxDiscount}
+                            onChange={(event) => updateCouponForm("maxDiscount", event.target.value)} placeholder="Không giới hạn"
+                            className="h-11 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+                          <p className="mt-1 text-xs text-slate-500">Để trống để bỏ giới hạn mức giảm tối đa.</p>
+                        </div>
+                        <div>
+                          <label htmlFor="coupon-usage-limit" className="mb-2 block text-sm font-semibold text-slate-700">Giới hạn lượt sử dụng <span className="text-red-500">*</span></label>
+                          <input id="coupon-usage-limit" type="number" min="1" max={MAX_COUPON_USAGE} step="1" required value={couponForm.usageLimit}
+                            onChange={(event) => updateCouponForm("usageLimit", event.target.value)} placeholder="100"
+                            className="h-11 w-full rounded-lg border border-slate-300 px-3 text-sm text-slate-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+                        </div>
+                        <div>
+                          <label htmlFor="coupon-used-count" className="mb-2 block text-sm font-semibold text-slate-700">Số lượt đã sử dụng</label>
+                          <input id="coupon-used-count" type="text" readOnly value={couponDialog.mode === "edit" ? couponDialog.coupon.promotion_coupon_used_count : 0}
+                            className="h-11 w-full rounded-lg border border-slate-200 bg-slate-100 px-3 text-sm text-slate-500" />
+                          <p className="mt-1 text-xs text-slate-500">Hệ thống tự cập nhật, không thể chỉnh sửa.</p>
+                        </div>
+                      </div>
+                    </fieldset>
+                    <div className="rounded-xl border border-purple-200 bg-purple-50 p-4">
+                      <p className="text-xs font-semibold uppercase tracking-wide text-purple-600">Xem trước mã giảm giá</p>
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                        <p className="break-all font-mono font-bold text-purple-800">{couponForm.code.trim() || "MÃ COUPON"}</p>
+                        <p className="text-xl font-bold text-emerald-700">{couponForm.discountTypeId !== "" && couponForm.value.trim() !== "" && Number.isFinite(Number(couponForm.value)) && Number(couponForm.value) > 0 && (couponForm.discountTypeId !== 1 || Number(couponForm.value) <= 100) ? formatDiscountValue(couponForm.value, couponForm.discountTypeId === 1 ? "PERCENTAGE" : "FIXED_AMOUNT") : "---"}</p>
+                      </div>
+                      <p className="mt-2 text-xs leading-5 text-purple-700">Đơn tối thiểu: {formatCurrency(couponForm.minOrder)} · Giảm tối đa: {couponForm.maxDiscount.trim() === "" ? "Không giới hạn" : formatCurrency(couponForm.maxDiscount)}</p>
+                    </div>
+                  </>
+                )}
+                {couponError && <div role="alert" className="break-words rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">{couponError}</div>}
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-4">
+                <button ref={couponCancelRef} type="button" onClick={handleCloseCoupon} disabled={couponBusy}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50">{couponNeedsRefresh ? "Đóng" : "Quay lại chi tiết"}</button>
+                {couponNeedsRefresh ? (
+                  <button type="button" onClick={handleCloseCoupon} disabled={couponBusy} className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">Làm mới dữ liệu</button>
+                ) : (
+                  <button type="submit" disabled={couponBusy}
+                    className={`flex items-center justify-center gap-2 rounded-lg px-5 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60 ${couponDialog.mode === "delete" ? "bg-red-600 hover:bg-red-700" : "bg-blue-600 hover:bg-blue-700"}`}>
+                    {couponBusy && <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />}
+                    {couponBusy ? "Đang xử lý..." : couponDialog.mode === "add" ? "Thêm Coupon" : couponDialog.mode === "edit" ? "Lưu thay đổi" : "Xác nhận xóa"}
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* SUCCESS TOAST */}
       {successMessage && (
         <div role="status" className="fixed right-4 top-4 z-[60] flex max-w-[calc(100%-2rem)] items-start gap-3 rounded-xl border border-emerald-200 bg-white p-4 shadow-xl sm:max-w-md">
@@ -2550,7 +2889,7 @@ export default function ManagePromotionPage() {
           7. PROMOTION DETAIL MODAL
       ================================================== */}
 
-      {selectedPromotion && !editState && addSkuPromotionId === null && !editSkuState && !deleteSkuState && (
+      {selectedPromotion && !editState && addSkuPromotionId === null && !editSkuState && !deleteSkuState && !couponDialog && (
         <div
           onClick={handleCloseDetail}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
@@ -2834,14 +3173,14 @@ export default function ManagePromotionPage() {
                         {selectedPromotion._count.promotion_coupons} mã trong chương trình
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      disabled
-                      title="Chưa triển khai API tạo coupon"
-                      className="cursor-not-allowed rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white opacity-50"
-                    >
-                      + Thêm Coupon
-                    </button>
+                    {canEditPromotion(selectedPromotion) && (
+                      <button id="add-promotion-coupon" type="button"
+                        onClick={() => handleOpenCoupon(selectedPromotion, "add")}
+                        disabled={loading || selectedCoupons === null || couponBusy}
+                        className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50">
+                        + Thêm Coupon
+                      </button>
+                    )}
                   </div>
 
                   {selectedCoupons === null ? (
@@ -2855,7 +3194,7 @@ export default function ManagePromotionPage() {
                     </div>
                   ) : (
                     <div className="overflow-x-auto">
-                      <table className="w-full min-w-[960px] text-left text-sm">
+                      <table className="w-full min-w-[1120px] text-left text-sm">
                         <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
                           <tr>
                             <th scope="col" className="px-4 py-3">Mã Coupon</th>
@@ -2864,6 +3203,7 @@ export default function ManagePromotionPage() {
                             <th scope="col" className="px-4 py-3 text-right">Đơn tối thiểu</th>
                             <th scope="col" className="px-4 py-3 text-right">Giảm tối đa</th>
                             <th scope="col" className="min-w-[150px] px-4 py-3">Lượt sử dụng</th>
+                            <th scope="col" className="px-4 py-3 text-center">Thao tác</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
@@ -2923,6 +3263,18 @@ export default function ManagePromotionPage() {
                                   <p className={`mt-1.5 text-xs ${exhausted ? "font-medium text-red-600" : "text-slate-500"}`}>
                                     {exhausted ? "Hết lượt sử dụng" : `Còn ${NUMBER_FORMATTER.format(remaining)} lượt`}
                                   </p>
+                                </td>
+                                <td className="whitespace-nowrap px-4 py-4 text-center">
+                                  {canEditPromotion(selectedPromotion) && used === 0 ? (
+                                    <div className="flex items-center justify-center gap-2">
+                                      <button id={`edit-promotion-coupon-${coupon.promotion_coupon_id}`} type="button"
+                                        onClick={() => handleOpenCoupon(selectedPromotion, "edit", coupon)} disabled={couponBusy || loading}
+                                        className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50">Sửa</button>
+                                      <button id={`delete-promotion-coupon-${coupon.promotion_coupon_id}`} type="button"
+                                        onClick={() => handleOpenCoupon(selectedPromotion, "delete", coupon)} disabled={couponBusy || loading}
+                                        className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50">Xóa</button>
+                                    </div>
+                                  ) : <span className="text-xs text-slate-400">{used > 0 ? "Đã sử dụng" : "Chỉ xem"}</span>}
                                 </td>
                               </tr>
                             );
