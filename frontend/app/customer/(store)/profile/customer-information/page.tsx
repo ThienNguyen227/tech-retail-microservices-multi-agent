@@ -1,9 +1,9 @@
-
 "use client";
 
 import { customerCustomerService } from "@/lib/axios/services/customer-services/customer_service";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -13,6 +13,7 @@ import {
   House,
   Pencil,
   Check,
+  CheckCircle2,
   X,
   LoaderCircle,
   AlertCircle,
@@ -133,20 +134,120 @@ function getGenderLabel(gender: string | null) {
   }
 }
 
-function getErrorMessage(error: unknown, fallback: string) {
+type CustomerToastData = {
+  kind: "success" | "error";
+  title: string;
+  message: string;
+};
+
+const CUSTOMER_TOAST_DURATION = { success: 5000, error: 8000 } as const;
+
+function CustomerToast({ toast, onClose }: {
+  toast: CustomerToastData;
+  onClose: () => void;
+}) {
+  const success = toast.kind === "success";
+  const Icon = success ? CheckCircle2 : AlertCircle;
+  const accent = success ? "bg-emerald-500" : "bg-rose-500";
+  const duration = CUSTOMER_TOAST_DURATION[toast.kind];
+
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
+    <div className="pointer-events-none fixed inset-x-3 top-4 z-[120] sm:left-auto sm:right-6 sm:top-6 sm:w-[390px] [color-scheme:light]">
+      <style>{`
+        @keyframes customerToastEnter {
+          from { opacity: 0; transform: translateX(14px) translateY(-6px); }
+          to { opacity: 1; transform: translateX(0) translateY(0); }
+        }
+        @keyframes customerToastProgress {
+          from { stroke-dashoffset: 0; }
+          to { stroke-dashoffset: 100; }
+        }
+        @media (prefers-reduced-motion: no-preference) {
+          .customer-toast-enter { animation: customerToastEnter 240ms ease-out both; }
+          .customer-toast-progress { animation-name: customerToastProgress; animation-timing-function: linear; animation-fill-mode: forwards; }
+        }
+      `}</style>
+      <div className={`customer-toast-enter pointer-events-auto relative overflow-hidden rounded-2xl border bg-white text-slate-800 shadow-[0_12px_36px_rgba(15,23,42,0.13)] ${success ? "border-emerald-100" : "border-rose-100"}`}>
+        <div className={`absolute inset-y-0 left-0 w-1 ${accent}`} aria-hidden="true" />
+        <div className="flex items-start gap-3 p-4 pl-5">
+          <div className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl ${success ? "bg-emerald-50 text-emerald-600" : "bg-rose-50 text-rose-600"}`}>
+            <Icon size={23} strokeWidth={1.8} aria-hidden="true" />
+          </div>
+          <div className="min-w-0 flex-1" role={success ? "status" : "alert"}>
+            <p className="text-sm font-semibold leading-5 text-slate-800">{toast.title}</p>
+            <p className="mt-1 whitespace-pre-line break-words text-sm leading-relaxed text-slate-600">{toast.message}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng thông báo"
+            className="relative -mr-1 -mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+          >
+            {/* Vòng tròn đếm ngược bao quanh nút đóng. */}
+            <svg
+              viewBox="0 0 36 36"
+              className="pointer-events-none absolute inset-0 h-full w-full"
+              fill="none"
+              aria-hidden="true"
+            >
+              <circle
+                cx="18"
+                cy="18"
+                r="15"
+                strokeWidth="2.5"
+                stroke="currentColor"
+                className={success ? "text-emerald-100" : "text-rose-100"}
+              />
+              <circle
+                cx="18"
+                cy="18"
+                r="15"
+                pathLength={100}
+                strokeDasharray="100 100"
+                strokeDashoffset={0}
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                stroke="currentColor"
+                transform="rotate(-90 18 18)"
+                className={`customer-toast-progress ${success ? "text-emerald-500" : "text-rose-500"}`}
+                style={{ animationDuration: `${duration}ms` }}
+              />
+            </svg>
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+function getErrorMessage(error: unknown, fallback: string): string {
   const err = error as {
-    response?: {
-      data?: {
-        message?: string | string[];
-      };
-    };
-  };
-
-  const message = err.response?.data?.message;
-
-  return Array.isArray(message)
-    ? message.join("\n")
-    : message || fallback;
+    code?: string;
+    message?: string;
+    response?: { status?: number; data?: { message?: unknown } | string };
+  } | null;
+  const status = err?.response?.status;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return "Thiết bị đang mất kết nối mạng. Vui lòng kiểm tra Internet và thử lại.";
+  }
+  if (err?.code === "ECONNABORTED" || err?.code === "ETIMEDOUT" || status === 408 || status === 504) {
+    return "Customer Service phản hồi quá thời gian. Vui lòng tải lại dữ liệu trước khi thử thao tác lại.";
+  }
+  if (err?.code === "ERR_NETWORK" || err?.message === "Network Error" || status === 502 || status === 503) {
+    return "Không thể kết nối đến Customer Service. Dịch vụ hoặc API Gateway có thể đang gián đoạn. Vui lòng thử lại sau.";
+  }
+  const data = err?.response?.data;
+  const message = typeof data === "string" ? data : data?.message;
+  if (Array.isArray(message)) {
+    const details = message.filter((item): item is string => typeof item === "string" && Boolean(item.trim()));
+    if (details.length) return details.join("\n");
+  }
+  if (typeof message === "string" && message.trim() && !/^\s*</.test(message)) return message;
+  return fallback;
 }
 
 function isUnauthorized(error: unknown) {
@@ -156,7 +257,7 @@ function isUnauthorized(error: unknown) {
     };
   };
 
-  return err.response?.status === 401;
+  return err?.response?.status === 401;
 }
 
 function InfoItem({
@@ -184,10 +285,10 @@ function InfoItem({
   );
 }
 
-function ErrorMessage({ message }: { message: string }) {
+function ErrorMessage({ message, announce = true }: { message: string; announce?: boolean }) {
   return (
     <div
-      role="alert"
+      role={announce ? "alert" : undefined}
       className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
     >
       <AlertCircle size={18} className="mt-0.5 shrink-0" />
@@ -356,13 +457,177 @@ function AddressFields({
   );
 }
 
+function DeleteAddressModal({
+  address,
+  deleting,
+  onCancel,
+  onConfirm,
+}: {
+  address: CustomerAddress;
+  deleting: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const previousFocus = document.activeElement;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    cancelRef.current?.focus();
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
+        previousFocus.focus();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (deleting) panelRef.current?.focus();
+  }, [deleting]);
+
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
+    <div
+      className="customer-delete-overlay fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-slate-950/45 p-4 backdrop-blur-[2px] [color-scheme:light] sm:p-6"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !deleting) onCancel();
+      }}
+    >
+      <style>{`
+        @keyframes customerDeleteFade {
+          from { opacity: 0; }
+          to { opacity: 1; }
+        }
+        @keyframes customerDeleteEnter {
+          from { opacity: 0; transform: translateY(8px) scale(.97); }
+          to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        @media (prefers-reduced-motion: no-preference) {
+          .customer-delete-overlay { animation: customerDeleteFade 160ms ease-out both; }
+          .customer-delete-panel { animation: customerDeleteEnter 220ms ease-out both; }
+        }
+      `}</style>
+      <div
+        ref={panelRef}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="delete-address-title"
+        aria-describedby="delete-address-description"
+        aria-busy={deleting}
+        tabIndex={-1}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            if (!deleting) onCancel();
+          }
+          if (event.key !== "Tab") return;
+          const buttons = panelRef.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)");
+          if (!buttons?.length) {
+            event.preventDefault();
+            return;
+          }
+          const first = buttons[0];
+          const last = buttons[buttons.length - 1];
+          const current = document.activeElement;
+          if (event.shiftKey && (current === first || current === panelRef.current)) {
+            event.preventDefault();
+            last.focus();
+          } else if (!event.shiftKey && current === last) {
+            event.preventDefault();
+            first.focus();
+          }
+        }}
+        className="customer-delete-panel my-auto max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/70 bg-white text-slate-800 shadow-2xl outline-none"
+      >
+        <div className="flex items-start gap-3 border-b border-rose-100 bg-gradient-to-r from-rose-50 to-white p-5 sm:p-6">
+          <div className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-white text-rose-600 shadow-sm ring-1 ring-rose-100">
+            <Trash2 size={23} strokeWidth={1.8} aria-hidden="true" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h2 id="delete-address-title" className="text-lg font-semibold text-slate-800">
+              Xác nhận xóa địa chỉ
+            </h2>
+            <p id="delete-address-description" className="mt-1 text-sm leading-relaxed text-slate-600">
+              Bạn có chắc chắn muốn xóa địa chỉ nhận hàng này không?
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={deleting}
+            aria-label="Đóng xác nhận xóa"
+            className="-mr-1 rounded-lg p-2 text-slate-500 transition hover:bg-white hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <X size={18} aria-hidden="true" />
+          </button>
+        </div>
+        <div className="space-y-4 p-5 sm:p-6">
+          <div className="flex items-start gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <MapPin size={19} className="mt-0.5 shrink-0 text-teal-700" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <p className="break-words text-sm font-semibold text-slate-800">{address.customer_address_line}</p>
+              <p className="mt-1 break-words text-sm leading-5 text-slate-600">{address.customer_address_ward}, {address.customer_address_province}</p>
+              {address.customer_address_default && (
+                <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-teal-50 px-2 py-1 text-xs font-medium text-teal-700">
+                  <Star size={12} aria-hidden="true" /> Mặc định
+                </span>
+              )}
+            </div>
+          </div>
+          <div className="flex items-start gap-2 text-sm leading-relaxed text-slate-600">
+            <AlertCircle size={17} className="mt-0.5 shrink-0 text-rose-500" aria-hidden="true" />
+            <p>Địa chỉ sẽ được xóa khỏi danh sách nhận hàng. Bạn không thể hoàn tác thao tác này.</p>
+          </div>
+          <div className="flex flex-col-reverse gap-2 border-t border-slate-100 pt-4 sm:flex-row sm:justify-end">
+            <button
+              ref={cancelRef}
+              type="button"
+              onClick={onCancel}
+              disabled={deleting}
+              className="inline-flex min-h-11 items-center justify-center rounded-xl border border-slate-200 bg-white px-5 py-2.5 text-sm font-semibold text-slate-600 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Hủy bỏ
+            </button>
+            <button
+              type="button"
+              onClick={onConfirm}
+              disabled={deleting}
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {deleting ? <LoaderCircle size={17} className="animate-spin" aria-hidden="true" /> : <Trash2 size={17} aria-hidden="true" />}
+              {deleting ? "Đang xóa..." : "Xác nhận xóa"}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 export default function CustomerInformationPage() {
   const router = useRouter();
 
   const [profile, setProfile] = useState<CustomerProfile | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [successMessage, setSuccessMessage] = useState("");
+  const [toast, setToast] = useState<CustomerToastData | null>(null);
+  const [toastVersion, setToastVersion] = useState(0);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), CUSTOMER_TOAST_DURATION[toast.kind]);
+    return () => window.clearTimeout(timer);
+  }, [toast, toastVersion]);
+
+  function showToast(nextToast: CustomerToastData) {
+    setToastVersion((version) => version + 1);
+    setToast(nextToast);
+  }
 
   // Chỉnh sửa hồ sơ
   const [editing, setEditing] = useState(false);
@@ -392,6 +657,8 @@ export default function CustomerInformationPage() {
   const [newAddressDefault, setNewAddressDefault] = useState(false);
 
   // Xóa địa chỉ
+  const [deleteTarget, setDeleteTarget] = useState<CustomerAddress | null>(null);
+  const deleteLock = useRef(false);
   const [deletingAddressId, setDeletingAddressId] = useState<string | null>(
     null,
   );
@@ -427,10 +694,11 @@ export default function CustomerInformationPage() {
           ? customer.addresses
           : [],
       });
+      return true;
     } catch (err: unknown) {
       if (isUnauthorized(err)) {
         handleUnauthorized();
-        return;
+        return false;
       }
 
       setError(
@@ -439,6 +707,7 @@ export default function CustomerInformationPage() {
           "Không thể tải thông tin khách hàng. Vui lòng thử lại.",
         ),
       );
+      return false;
     } finally {
       setLoading(false);
     }
@@ -460,7 +729,7 @@ export default function CustomerInformationPage() {
     );
     setFormGender(profile.customer_gender ?? "");
     setEditError("");
-    setSuccessMessage("");
+    setToast(null);
     setEditing(true);
   }
 
@@ -478,26 +747,31 @@ export default function CustomerInformationPage() {
 
     if (!name) {
       setEditError("Họ và tên không được để trống.");
+      showToast({ kind: "error", title: "Thông tin chưa hợp lệ", message: "Họ và tên không được để trống." });
       return;
     }
 
     if (name.length > 100) {
       setEditError("Họ và tên không được vượt quá 100 ký tự.");
+      showToast({ kind: "error", title: "Thông tin chưa hợp lệ", message: "Họ và tên không được vượt quá 100 ký tự." });
       return;
     }
 
     if (!formDateOfBirth) {
       setEditError("Vui lòng chọn ngày sinh.");
+      showToast({ kind: "error", title: "Thông tin chưa hợp lệ", message: "Vui lòng chọn ngày sinh." });
       return;
     }
 
     if (formDateOfBirth > today) {
       setEditError("Ngày sinh không được lớn hơn ngày hiện tại.");
+      showToast({ kind: "error", title: "Thông tin chưa hợp lệ", message: "Ngày sinh không được lớn hơn ngày hiện tại." });
       return;
     }
 
     if (!["MALE", "FEMALE", "OTHER"].includes(formGender)) {
       setEditError("Vui lòng chọn giới tính.");
+      showToast({ kind: "error", title: "Thông tin chưa hợp lệ", message: "Vui lòng chọn giới tính." });
       return;
     }
 
@@ -509,7 +783,7 @@ export default function CustomerInformationPage() {
 
     setSaving(true);
     setEditError("");
-    setSuccessMessage("");
+    setToast(null);
 
     try {
       const response =
@@ -534,21 +808,21 @@ export default function CustomerInformationPage() {
       });
 
       setEditing(false);
-      setSuccessMessage(
-        result?.message ?? "Cập nhật thông tin khách hàng thành công!",
-      );
+      showToast({
+        kind: "success",
+        title: "Cập nhật thành công!",
+        message: typeof result?.message === "string" && result.message.trim()
+          ? result.message : "Thông tin khách hàng của bạn đã được lưu.",
+      });
     } catch (err: unknown) {
       if (isUnauthorized(err)) {
         handleUnauthorized();
         return;
       }
 
-      setEditError(
-        getErrorMessage(
-          err,
-          "Không thể cập nhật thông tin khách hàng. Vui lòng thử lại.",
-        ),
-      );
+      const message = getErrorMessage(err, "Không thể cập nhật thông tin khách hàng. Vui lòng thử lại.");
+      setEditError(message);
+      showToast({ kind: "error", title: "Không thể cập nhật hồ sơ", message });
     } finally {
       setSaving(false);
     }
@@ -562,7 +836,7 @@ export default function CustomerInformationPage() {
     setFormAddressProvince(address.customer_address_province);
     setFormAddressDefault(address.customer_address_default);
     setAddressEditError("");
-    setSuccessMessage("");
+    setToast(null);
   }
 
   function closeAddressEditing() {
@@ -582,6 +856,7 @@ export default function CustomerInformationPage() {
       setAddressEditError(
         "Vui lòng nhập đầy đủ địa chỉ, phường/xã và tỉnh/thành phố.",
       );
+      showToast({ kind: "error", title: "Thông tin chưa hợp lệ", message: "Vui lòng nhập đầy đủ địa chỉ, phường/xã và tỉnh/thành phố." });
       return;
     }
 
@@ -594,7 +869,7 @@ export default function CustomerInformationPage() {
 
     setSavingAddress(true);
     setAddressEditError("");
-    setSuccessMessage("");
+    setToast(null);
 
     try {
       await customerCustomerService.updateCustomerAddress(
@@ -603,19 +878,25 @@ export default function CustomerInformationPage() {
       );
 
       // Tải lại dữ liệu từ backend để đồng bộ trạng thái mặc định.
-      await loadCustomerInformation();
+      const refreshed = await loadCustomerInformation();
 
       setEditingAddress(null);
-      setSuccessMessage("Cập nhật địa chỉ thành công!");
+      showToast({
+        kind: "success",
+        title: "Cập nhật địa chỉ thành công!",
+        message: refreshed
+          ? "Danh sách địa chỉ nhận hàng đã được cập nhật."
+          : "Thao tác đã thành công, nhưng chưa tải lại được danh sách địa chỉ. Vui lòng nhấn Thử lại.",
+      });
     } catch (err: unknown) {
       if (isUnauthorized(err)) {
         handleUnauthorized();
         return;
       }
 
-      setAddressEditError(
-        getErrorMessage(err, "Không thể cập nhật địa chỉ."),
-      );
+      const message = getErrorMessage(err, "Không thể cập nhật địa chỉ.");
+      setAddressEditError(message);
+      showToast({ kind: "error", title: "Không thể cập nhật địa chỉ", message });
     } finally {
       setSavingAddress(false);
     }
@@ -632,7 +913,7 @@ export default function CustomerInformationPage() {
       ),
     );
     setAddAddressError("");
-    setSuccessMessage("");
+    setToast(null);
     setAddingAddress(true);
   }
 
@@ -653,6 +934,7 @@ export default function CustomerInformationPage() {
       setAddAddressError(
         "Vui lòng nhập đầy đủ địa chỉ, phường/xã và tỉnh/thành phố.",
       );
+      showToast({ kind: "error", title: "Thông tin chưa hợp lệ", message: "Vui lòng nhập đầy đủ địa chỉ, phường/xã và tỉnh/thành phố." });
       return;
     }
 
@@ -665,7 +947,7 @@ export default function CustomerInformationPage() {
 
     setSavingNewAddress(true);
     setAddAddressError("");
-    setSuccessMessage("");
+    setToast(null);
 
     try {
       // Backend xác định khách hàng thông qua JWT.
@@ -673,51 +955,75 @@ export default function CustomerInformationPage() {
       await customerCustomerService.createCustomerAddress(payload);
 
       setAddingAddress(false);
-      await loadCustomerInformation();
-      setSuccessMessage("Thêm địa chỉ thành công!");
+      const refreshed = await loadCustomerInformation();
+      showToast({
+        kind: "success",
+        title: "Thêm địa chỉ thành công!",
+        message: refreshed
+          ? "Danh sách địa chỉ nhận hàng đã được cập nhật."
+          : "Thao tác đã thành công, nhưng chưa tải lại được danh sách địa chỉ. Vui lòng nhấn Thử lại.",
+      });
     } catch (err: unknown) {
       if (isUnauthorized(err)) {
         handleUnauthorized();
         return;
       }
 
-      setAddAddressError(
-        getErrorMessage(err, "Không thể thêm địa chỉ."),
-      );
+      const message = getErrorMessage(err, "Không thể thêm địa chỉ.");
+      setAddAddressError(message);
+      showToast({ kind: "error", title: "Không thể thêm địa chỉ", message });
     } finally {
       setSavingNewAddress(false);
     }
   }
 
   // DELETE: CUSTOMER ADDRESS
-  async function deleteAddress(address: CustomerAddress) {
-    if (deletingAddressId) return;
+  function openDeleteConfirmation(address: CustomerAddress) {
+    if (deleteLock.current || deletingAddressId) return;
+    setDeleteTarget(address);
+  }
 
-    const confirmed = window.confirm(
-      `Bạn có chắc chắn muốn xóa địa chỉ "${address.customer_address_line}" không?`,
-    );
+  function closeDeleteConfirmation() {
+    if (deleteLock.current) return;
+    setDeleteTarget(null);
+  }
 
-    if (!confirmed) return;
+  async function deleteAddress() {
+    if (!deleteTarget || deleteLock.current || deletingAddressId) return;
 
+    const address = deleteTarget;
+    deleteLock.current = true;
     setDeletingAddressId(address.customer_address_id);
-    setSuccessMessage("");
+    setToast(null);
 
     try {
       await customerCustomerService.deleteCustomerAddress(
         address.customer_address_id,
       );
 
-      await loadCustomerInformation();
-      setSuccessMessage("Xóa địa chỉ thành công!");
+      const refreshed = await loadCustomerInformation();
+      showToast({
+        kind: "success",
+        title: "Xóa địa chỉ thành công!",
+        message: refreshed
+          ? "Danh sách địa chỉ nhận hàng đã được cập nhật."
+          : "Thao tác đã thành công, nhưng chưa tải lại được danh sách địa chỉ. Vui lòng nhấn Thử lại.",
+      });
     } catch (err: unknown) {
       if (isUnauthorized(err)) {
         handleUnauthorized();
         return;
       }
 
-      window.alert(getErrorMessage(err, "Không thể xóa địa chỉ."));
+      showToast({
+        kind: "error",
+        title: "Không thể xóa địa chỉ",
+        message: getErrorMessage(err, "Không thể xóa địa chỉ. Vui lòng thử lại."),
+      });
     } finally {
+      deleteLock.current = false;
       setDeletingAddressId(null);
+      setDeleteTarget(null);
     }
   }
 
@@ -725,6 +1031,7 @@ export default function CustomerInformationPage() {
 
   return (
     <main className="min-h-screen bg-[#f6f8fb] pb-12">
+      {toast && <CustomerToast key={toastVersion} toast={toast} onClose={() => setToast(null)} />}
       <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
         {/* Breadcrumb */}
         <nav
@@ -903,13 +1210,6 @@ export default function CustomerInformationPage() {
                   </div>
                 </div>
 
-                {successMessage && (
-                  <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">
-                    <Check size={18} className="mt-0.5 shrink-0" />
-                    <span>{successMessage}</span>
-                  </div>
-                )}
-
                 {/* Customer details */}
                 <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
                   <div className="flex flex-col gap-2 border-b border-slate-100 px-5 py-5 sm:flex-row sm:items-center sm:justify-between sm:px-7">
@@ -1033,7 +1333,7 @@ export default function CustomerInformationPage() {
 
                                 <button
                                   type="button"
-                                  onClick={() => void deleteAddress(address)}
+                                  onClick={() => openDeleteConfirmation(address)}
                                   disabled={deletingAddressId !== null}
                                   className="inline-flex items-center gap-1.5 rounded-xl border border-red-100 bg-white px-3 py-2.5 text-sm font-semibold text-red-600 transition hover:bg-red-50 disabled:opacity-50"
                                 >
@@ -1084,6 +1384,16 @@ export default function CustomerInformationPage() {
           </section>
         </div>
       </div>
+
+      {/* Modal xác nhận xóa địa chỉ */}
+      {deleteTarget && (
+        <DeleteAddressModal
+          address={deleteTarget}
+          deleting={deletingAddressId !== null}
+          onCancel={closeDeleteConfirmation}
+          onConfirm={() => void deleteAddress()}
+        />
+      )}
 
       {/* Modal chỉnh sửa thông tin khách hàng */}
       {editing && profile && (
@@ -1235,7 +1545,7 @@ export default function CustomerInformationPage() {
                   </div>
                 </div>
 
-                {editError && <ErrorMessage message={editError} />}
+                {editError && <ErrorMessage message={editError} announce={toast?.kind !== "error"} />}
 
                 <div className="flex flex-col-reverse gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:justify-end">
                   <button
@@ -1344,7 +1654,7 @@ export default function CustomerInformationPage() {
                 />
 
                 {addressEditError && (
-                  <ErrorMessage message={addressEditError} />
+                  <ErrorMessage message={addressEditError} announce={toast?.kind !== "error"} />
                 )}
 
                 <ModalActions
@@ -1428,7 +1738,7 @@ export default function CustomerInformationPage() {
                 />
 
                 {addAddressError && (
-                  <ErrorMessage message={addAddressError} />
+                  <ErrorMessage message={addAddressError} announce={toast?.kind !== "error"} />
                 )}
 
                 <ModalActions
