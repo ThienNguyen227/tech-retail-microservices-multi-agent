@@ -9,6 +9,7 @@ import type { ClientGrpc } from '@nestjs/microservices';
 import { firstValueFrom, Observable } from 'rxjs';
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreateOrderDto } from '../../orders/dto/create_order/create_order.dto';
+import axios from 'axios';
 
 interface InventoryGrpcService {
   checkStock(data: {
@@ -38,7 +39,7 @@ export class CreateOrderService implements OnModuleInit {
   }
 
   // 1. (POST) CREATE-ORDER
-  async createOrder(userId: string, dto: CreateOrderDto) {
+  async createOrder(userId: string, dto: CreateOrderDto, authorization: string) {
     // ==========================================
     // 1. KIỂM TRA DANH SÁCH SẢN PHẨM
     // ==========================================
@@ -293,22 +294,34 @@ export class CreateOrderService implements OnModuleInit {
     // 8. TỰ ĐỘNG XÓA GIỎ HÀNG (BEST-EFFORT)
     // ==========================================
     try {
-      const clearRes = await fetch(
-        // `http://localhost:3004/api/v1/carts/clear?userId=${dto.userId}`,
-        `${process.env.CART_SERVICE_URL || 'http://localhost:3004'}/api/v1/carts/clear?userId=${dto.userId}`,
+      const cartServiceUrl = (
+        process.env.CART_SERVICE_URL || 'http://localhost:3004'
+      ).replace(/\/+$/, '');
+
+      const clearRes = await axios.delete(
+        `${cartServiceUrl}/api/v1/customer-session/cart-service/all-items`,
         {
-          method: 'DELETE',
+          headers: {
+            Authorization: authorization,
+          },
+          timeout: 10000,
         },
       );
 
       console.log(
-        `[CLEAR CART] Xóa giỏ hàng userId=${dto.userId}, Status=${clearRes.status}`,
+        `[CLEAR CART] Xóa giỏ hàng thành công, userId=${userId}, Status=${clearRes.status}`,
       );
-    } catch (cartError) {
-      console.warn(
-        'Không thể tự động xóa giỏ hàng:',
-        cartError,
-      );
+    } catch (error) {
+      if (axios.isAxiosError(error)) {
+        console.warn('[CLEAR CART FAILED]', {
+          userId,
+          status: error.response?.status,
+          data: error.response?.data,
+          message: error.message,
+        });
+      } else {
+        console.warn('[CLEAR CART FAILED]', error);
+      }
     }
 
     // ==========================================
