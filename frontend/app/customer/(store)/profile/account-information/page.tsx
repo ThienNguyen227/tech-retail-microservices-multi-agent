@@ -2,6 +2,7 @@
 
 import { customerUserService } from "@/lib/axios/services/customer-services/user_service";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -14,6 +15,7 @@ import {
   House,
   Pencil,
   Check,
+  CheckCircle2,
   X,
   LoaderCircle,
   AlertCircle,
@@ -81,6 +83,122 @@ function getStatus(status: string) {
   }
 }
 
+type ProfileToast = {
+  kind: "success" | "error";
+  title: string;
+  message: string;
+};
+
+const PROFILE_TOAST_DURATION = { success: 5000, error: 8000 } as const;
+
+function AccountToast({ toast, onClose }: {
+  toast: ProfileToast;
+  onClose: () => void;
+}) {
+  const success = toast.kind === "success";
+  const Icon = success ? CheckCircle2 : AlertCircle;
+  const accent = success ? "bg-emerald-500" : "bg-rose-500";
+  const duration = PROFILE_TOAST_DURATION[toast.kind];
+
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
+    <div className="pointer-events-none fixed inset-x-3 top-4 z-[120] sm:left-auto sm:right-6 sm:top-6 sm:w-[390px] [color-scheme:light]">
+      <style>{`
+        @keyframes accountToastEnter {
+          from { opacity: 0; transform: translateX(14px) translateY(-6px); }
+          to { opacity: 1; transform: translateX(0) translateY(0); }
+        }
+        @keyframes accountToastProgress {
+          from { stroke-dashoffset: 0; }
+          to { stroke-dashoffset: 100; }
+        }
+        @media (prefers-reduced-motion: no-preference) {
+          .account-toast-enter { animation: accountToastEnter 240ms ease-out both; }
+          .account-toast-progress { animation-name: accountToastProgress; animation-timing-function: linear; animation-fill-mode: forwards; }
+        }
+      `}</style>
+      <div className={`account-toast-enter pointer-events-auto relative overflow-hidden rounded-2xl border bg-white text-slate-800 shadow-[0_12px_36px_rgba(15,23,42,0.13)] ${success ? "border-emerald-100" : "border-rose-100"}`}>
+        <div className={`absolute inset-y-0 left-0 w-1 ${accent}`} aria-hidden="true" />
+        <div className="flex items-start gap-3 p-4 pl-5">
+          <div className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl ${success ? "bg-emerald-50 text-emerald-600" : "bg-rose-50 text-rose-600"}`}>
+            <Icon size={23} strokeWidth={1.8} aria-hidden="true" />
+          </div>
+          <div className="min-w-0 flex-1" role={success ? "status" : "alert"}>
+            <p className="text-sm font-semibold leading-5 text-slate-800">{toast.title}</p>
+            <p className="mt-1 whitespace-pre-line break-words text-sm leading-relaxed text-slate-600">{toast.message}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng thông báo"
+            className="relative -mr-1 -mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
+          >
+            {/* Vòng tròn đếm ngược bao quanh nút đóng. */}
+            <svg
+              viewBox="0 0 36 36"
+              className="pointer-events-none absolute inset-0 h-full w-full"
+              fill="none"
+              aria-hidden="true"
+            >
+              <circle
+                cx="18"
+                cy="18"
+                r="15"
+                strokeWidth="2.5"
+                stroke="currentColor"
+                className={success ? "text-emerald-100" : "text-rose-100"}
+              />
+              <circle
+                cx="18"
+                cy="18"
+                r="15"
+                pathLength={100}
+                strokeDasharray="100 100"
+                strokeDashoffset={0}
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                stroke="currentColor"
+                transform="rotate(-90 18 18)"
+                className={`account-toast-progress ${success ? "text-emerald-500" : "text-rose-500"}`}
+                style={{ animationDuration: `${duration}ms` }}
+              />
+            </svg>
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+function getUpdateErrorMessage(error: unknown): string {
+  const err = error as {
+    code?: string;
+    message?: string;
+    response?: { status?: number; data?: { message?: unknown } | string };
+  } | null;
+  const status = err?.response?.status;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return "Thiết bị đang mất kết nối mạng. Vui lòng kiểm tra Internet và thử lại.";
+  }
+  if (err?.code === "ECONNABORTED" || err?.code === "ETIMEDOUT" || status === 408 || status === 504) {
+    return "User Service phản hồi quá thời gian. Vui lòng kiểm tra lại thông tin tài khoản trước khi thử lưu lại.";
+  }
+  if (err?.code === "ERR_NETWORK" || err?.message === "Network Error" || status === 502 || status === 503) {
+    return "Không thể kết nối đến User Service. Dịch vụ hoặc API Gateway có thể đang gián đoạn. Vui lòng thử lại sau.";
+  }
+  const data = err?.response?.data;
+  const message = typeof data === "string" ? data : data?.message;
+  if (Array.isArray(message)) {
+    const details = message.filter((item): item is string => typeof item === "string" && Boolean(item.trim()));
+    if (details.length) return details.join("\n");
+  }
+  if (typeof message === "string" && message.trim() && !/^\s*</.test(message)) return message;
+  return "Không thể cập nhật thông tin tài khoản. Vui lòng thử lại.";
+}
+
 export default function CustomerProfilePage() {
   const router = useRouter();
 
@@ -91,7 +209,19 @@ export default function CustomerProfilePage() {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState("");
-  const [successMessage, setSuccessMessage] = useState("");
+  const [toast, setToast] = useState<ProfileToast | null>(null);
+  const [toastVersion, setToastVersion] = useState(0);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), PROFILE_TOAST_DURATION[toast.kind]);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  function showToast(nextToast: ProfileToast) {
+    setToastVersion((version) => version + 1);
+    setToast(nextToast);
+  }
 
   const [formName, setFormName] = useState("");
   const [formPhone, setFormPhone] = useState("");
@@ -132,7 +262,7 @@ export default function CustomerProfilePage() {
     setFormName(profile.user_name ?? "");
     setFormPhone(profile.user_phone ?? "");
     setEditError("");
-    setSuccessMessage("");
+    setToast(null);
     setEditing(true);
   }
 
@@ -149,23 +279,26 @@ export default function CustomerProfilePage() {
 
     if (!name) {
       setEditError("Vui lòng nhập họ và tên.");
+      showToast({ kind: "error", title: "Thông tin chưa hợp lệ", message: "Vui lòng nhập họ và tên." });
       return;
     }
 
     if (name.length > 50) {
       setEditError("Họ và tên không được vượt quá 50 ký tự.");
+      showToast({ kind: "error", title: "Thông tin chưa hợp lệ", message: "Họ và tên không được vượt quá 50 ký tự." });
       return;
     }
 
     // Khớp với kiểm tra số điện thoại 10–11 chữ số trên giao diện.
     if (phone && !/^[0-9]{10,11}$/.test(phone)) {
       setEditError("Số điện thoại phải gồm 10-11 chữ số!");
+      showToast({ kind: "error", title: "Thông tin chưa hợp lệ", message: "Số điện thoại phải gồm 10-11 chữ số!" });
       return;
     }
 
     setSaving(true);
     setEditError("");
-    setSuccessMessage("");
+    setToast(null);
 
     try {
       // Gọi API thông qua customerAxios trong customerUserService.
@@ -200,7 +333,11 @@ export default function CustomerProfilePage() {
       window.dispatchEvent(new Event("customer-profile-updated"));
 
       setEditing(false);
-      setSuccessMessage("Cập nhật thông tin tài khoản thành công!");
+      showToast({
+        kind: "success",
+        title: "Cập nhật thành công!",
+        message: "Thông tin tài khoản của bạn đã được lưu.",
+      });
     } catch (err: any) {
       if (err.response?.status === 401) {
         localStorage.removeItem("accessToken");
@@ -209,13 +346,13 @@ export default function CustomerProfilePage() {
         return;
       }
 
-      const message = err.response?.data?.message;
-
-      setEditError(
-        Array.isArray(message)
-          ? message.join("\n")
-          : message || "Không thể cập nhật thông tin tài khoản. Vui lòng thử lại.",
-      );
+      const message = getUpdateErrorMessage(err);
+      setEditError(message);
+      showToast({
+        kind: "error",
+        title: "Không thể cập nhật tài khoản",
+        message,
+      });
     } finally {
       setSaving(false);
     }
@@ -225,6 +362,7 @@ export default function CustomerProfilePage() {
 
   return (
     <main className="min-h-screen bg-[#f6f8fb] pb-12">
+      {toast && <AccountToast key={toastVersion} toast={toast} onClose={() => setToast(null)} />}
       <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
         {/* Breadcrumb */}
         <nav
@@ -414,14 +552,6 @@ export default function CustomerProfilePage() {
                     </button>
                   </div>
                 </div>
-
-                {/* Success message */}
-                {successMessage && (
-                  <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">
-                    <Check size={18} />
-                    {successMessage}
-                  </div>
-                )}
 
                 {/* Account details */}
                 <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -674,7 +804,7 @@ export default function CustomerProfilePage() {
                 {/* Error */}
                 {editError && (
                   <div
-                    role="alert"
+                    role={toast?.kind === "error" ? undefined : "alert"}
                     className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
                   >
                     <AlertCircle size={18} className="mt-0.5 shrink-0" />

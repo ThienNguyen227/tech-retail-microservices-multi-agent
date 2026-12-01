@@ -1,6 +1,4 @@
 import { Module } from '@nestjs/common';
-import { APP_GUARD } from '@nestjs/core';
-import {ThrottlerGuard, ThrottlerModule} from '@nestjs/throttler';
 import { ScheduleModule } from '@nestjs/schedule';
 
 import { PrismaModule } from './prisma/prisma.module';
@@ -22,12 +20,6 @@ import { PromotionSchedulerModule } from './admin_session/scheduler/promotion_sc
 
 @Module({
   imports: [
-    ThrottlerModule.forRoot([
-      {
-        ttl: 60_000, // Reset: 60 giây
-        limit: 60,   // Limit: 60 requests 
-      },
-    ]),
     ScheduleModule.forRoot(),
     PrismaModule,
     DirectDiscountModule,
@@ -53,10 +45,6 @@ import { PromotionSchedulerModule } from './admin_session/scheduler/promotion_sc
   controllers: [],
 
   providers: [
-    {
-      provide: APP_GUARD,
-      useClass: ThrottlerGuard,
-    },
   ],
 })
 export class AppModule {}

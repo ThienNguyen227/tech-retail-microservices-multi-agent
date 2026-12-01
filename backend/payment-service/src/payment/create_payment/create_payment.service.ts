@@ -543,11 +543,7 @@ export class CreatePaymentService {
     // 2. VALIDATE AMOUNT
     // ============================================================
 
-    if (
-      !Number.isSafeInteger(amount) ||
-      amount <= 0 ||
-      !Number.isSafeInteger(amount * 100)
-    ) {
+    if (!Number.isSafeInteger(Math.round(amount)) || amount <= 0 || !Number.isSafeInteger(amount * 100)) {
       throw new BadRequestException(
         'Số tiền thanh toán không hợp lệ',
       );
