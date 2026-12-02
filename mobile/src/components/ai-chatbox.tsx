@@ -237,9 +237,11 @@ function MarkdownMessage({
         },
 
         // Văn bản thông thường
-        text: (node, _children, _parent, styles) => (
+        text: (node, _children, parents, styles) => (
           <Text key={node.key} selectable style={styles.text}>
-            {node.content}
+            {parents.some((parent) => parent.type === 'td' || parent.type === 'th')
+              ? node.content.replace(/<br[ \t]*\/?[ \t]*>/gi, '\n')
+              : node.content}
           </Text>
         ),
 

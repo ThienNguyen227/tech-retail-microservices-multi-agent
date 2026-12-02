@@ -28,6 +28,51 @@ import {
 
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { Element, ElementContent, Root } from "hast";
+
+function rehypeTableLineBreaks() {
+  return (tree: Root) => {
+    function visit(element: Element, inTableCell = false) {
+      if (element.tagName === "code") return;
+
+      const isTableCell =
+        inTableCell || element.tagName === "td" || element.tagName === "th";
+
+      element.children = element.children.flatMap((child): ElementContent[] => {
+        if (child.type === "element") {
+          visit(child, isTableCell);
+          return [child];
+        }
+
+        const lineBreak: Element = {
+          type: "element",
+          tagName: "br",
+          properties: {},
+          children: [],
+        };
+
+        if (isTableCell && child.type === "raw" && /^<br[ \t]*\/?[ \t]*>$/i.test(child.value)) {
+          return [lineBreak];
+        }
+
+        if (isTableCell && child.type === "text") {
+          return child.value.split(/<br[ \t]*\/?[ \t]*>/gi).flatMap(
+            (value, index): ElementContent[] => [
+              ...(index > 0 ? [lineBreak] : []),
+              ...(value ? [{ type: "text" as const, value }] : []),
+            ],
+          );
+        }
+
+        return [child];
+      });
+    }
+
+    for (const child of tree.children) {
+      if (child.type === "element") visit(child);
+    }
+  };
+}
 
 // ==================== API ====================
 
@@ -1328,6 +1373,7 @@ export default function AIChatBot() {
                         {message.role === "assistant" ? (
                           <ReactMarkdown
                             remarkPlugins={[remarkGfm]}
+                            rehypePlugins={[rehypeTableLineBreaks]}
                             components={{
                               p: ({ children }) => (
                                 <p className="mb-2 last:mb-0">
