@@ -6,6 +6,80 @@ import { adminAxios } from "../../admin-axios";
 // CALL THROUGH API GATEWAY (NGINX)
 const PRODUCT_SERVICE_URL = "http://localhost/api/v1/admin-session/product-service";
 
+// ======================================== TYPES ======================================== //
+
+export type UpdateProductVariantPayload = {
+  sku: string;
+  price?: number;
+  images?: string[];
+};
+
+export type SpecificationValue =
+  | string
+  | number
+  | boolean
+  | string[]
+  | null;
+
+export type ProductSpecificationPayload = Record<
+  string,
+  SpecificationValue
+>;
+
+export type UpdateProductPayload = {
+  // COMMON INFORMATION
+  name?: string;
+  slug?: string;
+  brandId?: string;
+  image?: string;
+
+  // SUMMARY SPECIFICATIONS
+  screenTech?: string | null;
+  screenSize?: string | null;
+  ram?: string | null;
+  ssd?: string | null;
+
+  // PRODUCT VARIANTS
+  variants?: UpdateProductVariantPayload[];
+
+  // PHONE SPECIFICATIONS
+  specifications?: ProductSpecificationPayload;
+  performanceAndStorage?: ProductSpecificationPayload;
+  cameraAndScreen?: ProductSpecificationPayload;
+
+  // LAPTOP SPECIFICATIONS
+  processor?: ProductSpecificationPayload;
+  graphics?: ProductSpecificationPayload;
+  display?: ProductSpecificationPayload;
+  connectivityAndExpansion?: ProductSpecificationPayload;
+  dimensionsAndBattery?: ProductSpecificationPayload;
+
+  // TABLET SPECIFICATIONS
+  screen?: ProductSpecificationPayload;
+  operatingSystemAndCpu?: ProductSpecificationPayload;
+  rearCamera?: ProductSpecificationPayload;
+  frontCamera?: ProductSpecificationPayload;
+
+  // SHARED SPECIFICATIONS
+  memoryAndStorage?: ProductSpecificationPayload;
+  batteryAndCharge?: ProductSpecificationPayload;
+  utilities?: ProductSpecificationPayload;
+  connectivity?: ProductSpecificationPayload;
+  designAndMaterials?: ProductSpecificationPayload;
+};
+
+export type UploadProductImageResponse = {
+  success: boolean;
+  message: string;
+  data: {
+    fileName: string;
+    image: string;
+    url: string;
+    size: number;
+    mimeType: string;
+  };
+};
+
 export const adminProductService = {
 
   // ======================================== PRODUCT LIST MODULE ======================================== //
@@ -38,6 +112,43 @@ export const adminProductService = {
   async getProductDetail(productId: string) {
     const response = await adminAxios.get(
       `${PRODUCT_SERVICE_URL}/product/${encodeURIComponent(productId)}`,
+    );
+
+    return response.data;
+  },
+
+  // ======================================== PRODUCT UPDATE MODULE ======================================== //
+
+  // 1. (PATCH) UPDATE PRODUCT
+  async updateProduct(
+    productId: string,
+    payload: UpdateProductPayload,
+  ) {
+    const response = await adminAxios.patch(
+      `${PRODUCT_SERVICE_URL}/product/${encodeURIComponent(productId)}`,
+      payload,
+    );
+
+    return response.data;
+  },
+
+  // 2. (POST) UPLOAD PRODUCT IMAGE
+  async uploadProductImage(
+    productId: string,
+    file: File,
+  ): Promise<UploadProductImageResponse> {
+    const formData = new FormData();
+
+    formData.append("file", file);
+
+    const response = await adminAxios.post<UploadProductImageResponse>(
+      `${PRODUCT_SERVICE_URL}/product/${encodeURIComponent(productId)}/image`,
+      formData,
+      {
+        headers: {
+          "Content-Type": "multipart/form-data",
+        },
+      },
     );
 
     return response.data;
