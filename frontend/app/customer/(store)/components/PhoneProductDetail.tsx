@@ -1028,22 +1028,58 @@ function InfoRow({
     </div>
   );
 }
+// function InfoList({
+//   label,
+//   items,
+// }: {
+//   label: string;
+//   items?: string[];
+// }) {
+//   if (!items?.length) return null;
+
+//   return (
+//     <div className="border-b border-slate-100 py-3 last:border-0">
+//       <p className="mb-2 text-sm text-slate-500">{label}</p>
+
+//       <div className="flex flex-wrap gap-2">
+//         {items.map((item, index) => (
+//           <span
+//             key={`${item}-${index}`}
+//             className="rounded-lg border border-teal-100 bg-teal-50 px-3 py-1.5 text-xs leading-5 text-teal-800 transition-colors hover:border-teal-200 hover:bg-teal-100"
+//           >
+//             {item}
+//           </span>
+//         ))}
+//       </div>
+//     </div>
+//   );
+// }
 
 function InfoList({
   label,
   items,
 }: {
   label: string;
-  items?: string[];
+  items?: string[] | string | null;
 }) {
-  if (!items?.length) return null;
+  const normalizedItems = Array.isArray(items)
+    ? items.filter(
+        (item) => typeof item === "string" && item.trim(),
+      )
+    : typeof items === "string" && items.trim()
+      ? [items]
+      : [];
+
+  if (!normalizedItems.length) return null;
 
   return (
     <div className="border-b border-slate-100 py-3 last:border-0">
-      <p className="mb-2 text-sm text-slate-500">{label}</p>
+      <p className="mb-2 text-sm text-slate-500">
+        {label}
+      </p>
 
       <div className="flex flex-wrap gap-2">
-        {items.map((item, index) => (
+        {normalizedItems.map((item, index) => (
           <span
             key={`${item}-${index}`}
             className="rounded-lg border border-teal-100 bg-teal-50 px-3 py-1.5 text-xs leading-5 text-teal-800 transition-colors hover:border-teal-200 hover:bg-teal-100"
