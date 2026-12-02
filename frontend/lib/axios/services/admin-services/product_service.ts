@@ -34,6 +34,15 @@ export const adminProductService = {
     return response.data;
   },
 
+  // 2. (GET) PRODUCT-DETAIL
+  async getProductDetail(productId: string) {
+    const response = await adminAxios.get(
+      `${PRODUCT_SERVICE_URL}/product/${encodeURIComponent(productId)}`,
+    );
+
+    return response.data;
+  },
+
   // ======================================== CATEGORY MODULE ======================================== //
 
   // 1. (GET) CATEGORY-LIST
