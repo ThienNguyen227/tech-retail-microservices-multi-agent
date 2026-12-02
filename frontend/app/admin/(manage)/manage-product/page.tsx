@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { Eye, X, Package, Info, Layers3, Settings2, Search, Loader2, AlertCircle, ChevronDown, BatteryCharging, Cable, Camera, Cpu, Laptop, MemoryStick, Monitor, Shield, Smartphone, Wifi, Pencil, UploadCloud, Trash2, Save, CheckCircle2 } from "lucide-react";
+import Link from "next/link";
+import { Eye, X, Package, Info, Layers3, Settings2, Search, Loader2, AlertCircle, ChevronDown, BatteryCharging, Cable, Camera, Cpu, Laptop, MemoryStick, Monitor, Shield, Smartphone, Wifi, Pencil, UploadCloud, Trash2, Save, CheckCircle2, Plus } from "lucide-react";
 import { adminProductService } from "@/lib/axios/services/admin-services/product_service";
 import type { UpdateProductPayload, UpdateProductVariantPayload, SpecificationValue as SpecificationPayloadValue } from "@/lib/axios/services/admin-services/product_service";
 
@@ -1384,10 +1385,15 @@ export default function ManageProductPage() {
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">Quản lý sản phẩm</h1>
             <p className="mt-1 text-sm text-slate-500">Theo dõi danh mục, thương hiệu, biến thể và giá bán sản phẩm trong hệ thống.</p>
           </div>
+          <div className="flex flex-wrap gap-2">
           <button type="button" onClick={handleRefresh} disabled={loading} className={BUTTON_CLASS}>
             <Icon name="refresh" className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
             Làm mới
           </button>
+            <Link href="/admin/manage-product/create" className={PRIMARY_CLASS}>
+              <Plus className="h-4 w-4" /> Thêm sản phẩm
+            </Link>
+          </div>
         </div>
 
         {/* 5.2. PRODUCT STATISTICS */}
@@ -1566,9 +1572,10 @@ export default function ManageProductPage() {
                           <div className="flex items-center justify-end gap-2">
                           <button type="button" aria-label={`Xem chi tiết ${product.name}`} onClick={() => setSelectedProduct(product)} className="product-ui-button group inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:border-blue-300 hover:bg-blue-100 focus-visible:outline-2 focus-visible:outline-blue-600">
                             <Eye className="h-4 w-4 motion-safe:transition-transform motion-safe:group-hover:scale-110" />
+                            Xem chi tiết
                           </button>
                           <button type="button" aria-label={`Chỉnh sửa ${product.name}`} onClick={() => setEditingProduct(product)} className="product-ui-button group inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100 focus-visible:outline-2 focus-visible:outline-amber-500">
-                            <Pencil className="h-4 w-4" />
+                            <Pencil className="h-4 w-4" /> Chỉnh sửa
                           </button>
                           </div>
                         </td>
