@@ -55,13 +55,155 @@ export class ProductService {
   //   };
   // }
   // 1. GET -> product list by category slug
+  // async getProductListByCategorySlug(
+  //   categorySlug: string,
+  //   brandSlug?: string,
+  // ): Promise<{ category: Category; products: Product[] }> {
+
+  //   const cacheKey = `product:list:${categorySlug}`;
+  //   const TTL = 300; // 5 phút
+
+  //   type ProductListCache = {
+  //     category: Category;
+  //     products: Product[];
+  //     brands: {
+  //       id: Product['brandId'];
+  //       slug: string;
+  //     }[];
+  //   };
+
+  //   let data: ProductListCache | null = null;
+
+  //   // 1. GET DATA FROM REDIS
+  //   try {
+  //     const cachedData = await this.redisService.get(cacheKey);
+
+  //     if (cachedData !== null) {
+  //       data = JSON.parse(cachedData);
+
+  //       console.log(`[CACHE HIT] ${cacheKey}`);
+  //     }
+  //   } catch {
+  //     console.warn(`[REDIS UNAVAILABLE] ${cacheKey}`);
+  //   }
+
+  //   // 2. CACHE MISS -> QUERY MONGODB
+  //   if (!data) {
+  //     console.log(`[CACHE MISS] ${cacheKey}`);
+
+  //     const category = await this.categoryModel
+  //       .findOne({ slug: categorySlug })
+  //       .lean()
+  //       .exec();
+
+  //     if (!category) {
+  //       throw new NotFoundException(
+  //         `Không tìm thấy danh mục có slug '${categorySlug}'`,
+  //       );
+  //     }
+
+  //     // Lấy toàn bộ sản phẩm và thương hiệu thuộc danh mục
+  //     const [products, brands] = await Promise.all([
+  //       this.productModel
+  //         .find({ categoryId: category.id })
+  //         .select({
+  //           _id: 1,
+  //           image: 1,
+  //           name: 1,
+  //           slug: 1,
+  //           brandId: 1,
+  //           categoryId: 1,
+  //           screenTech: 1,
+  //           screenSize: 1,
+  //           variants: 1,
+  //         })
+  //         .lean()
+  //         .exec(),
+
+  //       this.brandModel
+  //         .find({ categoryId: category.id })
+  //         .select('id slug -_id')
+  //         .lean()
+  //         .exec(),
+  //     ]);
+
+  //     data = {
+  //       category,
+  //       products,
+  //       brands,
+  //     };
+
+  //     // 3. SAVE DATA TO REDIS
+  //     try {
+  //       await this.redisService.set(
+  //         cacheKey,
+  //         JSON.stringify(data),
+  //         TTL,
+  //       );
+
+  //       console.log(`[CACHE SET] ${cacheKey}`);
+  //     } catch {
+  //       console.warn(`[CACHE SET FAILED] ${cacheKey}`);
+  //     }
+  //   }
+
+  //   // 4. FILTER BY BRAND
+  //   if (brandSlug) {
+  //     const brand = data.brands.find(
+  //       (brand) => brand.slug === brandSlug,
+  //     );
+
+  //     if (!brand) {
+  //       throw new NotFoundException(
+  //         `Không tìm thấy thương hiệu có slug '${brandSlug}'`,
+  //       );
+  //     }
+
+  //     return {
+  //       category: data.category,
+  //       products: data.products.filter(
+  //         (product) => product.brandId === brand.id,
+  //       ),
+  //     };
+  //   }
+
+  //   // 5. RETURN ALL PRODUCTS BY CATEGORY
+  //   return {
+  //     category: data.category,
+  //     products: data.products,
+  //   };
+  // }
+  // 1. GET -> PRODUCT LIST + FILTER
   async getProductListByCategorySlug(
     categorySlug: string,
     brandSlug?: string,
+    maxPrice?: string,
+    ram?: string,
+    storage?: string,
+    ssd?: string,
   ): Promise<{ category: Category; products: Product[] }> {
 
-    const cacheKey = `product:list:${categorySlug}`;
-    const TTL = 300; // 5 phút
+    // ==========================================
+    // 1. DEFINE TYPES
+    // ==========================================
+
+    type ProductVariant = {
+      sku: string;
+      slug: string;
+      price: number;
+      ram?: string | number;
+      storage?: string | number;
+      ssd?: string | number;
+      color?: string;
+      colorSlug?: string;
+      images?: string[];
+    };
+
+    type ProductWithVariants = Product & {
+      ram?: string | number;
+      ssd?: string | number;
+      variants?: ProductVariant[];
+    };
 
     type ProductListCache = {
       category: Category;
@@ -72,27 +214,188 @@ export class ProductService {
       }[];
     };
 
+    // ==========================================
+    // 2. VALIDATE INPUT
+    // ==========================================
+
+    if (
+      typeof categorySlug !== 'string' ||
+      !categorySlug.trim()
+    ) {
+      throw new BadRequestException(
+        'Danh mục sản phẩm không được để trống',
+      );
+    }
+
+    categorySlug = categorySlug.trim();
+
+    const parseList = (value?: string): string[] => {
+      if (value === undefined) return [];
+
+      if (typeof value !== 'string') {
+        throw new BadRequestException(
+          'Tham số bộ lọc không hợp lệ',
+        );
+      }
+
+      return [
+        ...new Set(
+          value
+            .split(',')
+            .map((item) => item.trim())
+            .filter(Boolean),
+        ),
+      ];
+    };
+
+    const parseCapacityList = (
+      value?: string,
+    ): number[] => {
+      return parseList(value).map((item) => {
+        const amount = Number(item);
+
+        if (
+          !/^\d+$/.test(item) ||
+          !Number.isSafeInteger(amount) ||
+          amount <= 0
+        ) {
+          throw new BadRequestException(
+            `Dung lượng không hợp lệ: ${item}`,
+          );
+        }
+
+        return amount;
+      });
+    };
+
+    const selectedBrands = parseList(brandSlug);
+    const selectedRam = parseCapacityList(ram);
+    const selectedStorage = parseCapacityList(storage);
+    const selectedSsd = parseCapacityList(ssd);
+
+    let priceLimit: number | undefined;
+
+    if (maxPrice !== undefined) {
+      if (
+        typeof maxPrice !== 'string' ||
+        !/^\d+$/.test(maxPrice)
+      ) {
+        throw new BadRequestException(
+          'Giá tối đa không hợp lệ',
+        );
+      }
+
+      priceLimit = Number(maxPrice);
+
+      if (
+        !Number.isSafeInteger(priceLimit) ||
+        priceLimit < 0
+      ) {
+        throw new BadRequestException(
+          'Giá tối đa không hợp lệ',
+        );
+      }
+    }
+
+    // ==========================================
+    // 3. NORMALIZE CAPACITY
+    // ==========================================
+
+    // 16 GB       -> 16
+    // 256GB       -> 256
+    // 512 GB SSD  -> 512
+    // 1TB         -> 1024
+    // 2TB         -> 2048
+    // 6GB - 128GB -> 128
+
+    const normalizeCapacity = (
+      value: unknown,
+    ): number | null => {
+
+      if (typeof value === 'number') {
+        return Number.isFinite(value) && value > 0
+          ? value
+          : null;
+      }
+
+      if (typeof value !== 'string') {
+        return null;
+      }
+
+      const normalized = value
+        .trim()
+        .toUpperCase()
+        .split(/\s*[-–]\s*/)
+        .pop()
+        ?.trim();
+
+      if (!normalized) return null;
+
+      const match = normalized.match(
+        /^(\d+(?:\.\d+)?)\s*(GB|TB)?(?:\s*SSD)?$/,
+      );
+
+      if (!match) return null;
+
+      const amount = Number(match[1]);
+      const unit = match[2];
+
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return null;
+      }
+
+      return unit === 'TB'
+        ? amount * 1024
+        : amount;
+    };
+
+    // ==========================================
+    // 4. CACHE CONFIGURATION
+    // ==========================================
+
+    const cacheKey = `product:list:${categorySlug}`;
+    const TTL = 300;
+
     let data: ProductListCache | null = null;
 
-    // 1. GET DATA FROM REDIS
+    // ==========================================
+    // 5. GET DATA FROM REDIS
+    // ==========================================
+
     try {
-      const cachedData = await this.redisService.get(cacheKey);
+      const cachedData =
+        await this.redisService.get(cacheKey);
 
-      if (cachedData !== null) {
-        data = JSON.parse(cachedData);
+      if (cachedData) {
+        const parsedData = JSON.parse(
+          cachedData,
+        ) as ProductListCache;
 
-        console.log(`[CACHE HIT] ${cacheKey}`);
+        if (
+          parsedData?.category &&
+          Array.isArray(parsedData.products) &&
+          Array.isArray(parsedData.brands)
+        ) {
+          data = parsedData;
+
+          console.log(`[CACHE HIT] ${cacheKey}`);
+        }
       }
     } catch {
       console.warn(`[REDIS UNAVAILABLE] ${cacheKey}`);
     }
 
-    // 2. CACHE MISS -> QUERY MONGODB
+    // ==========================================
+    // 6. CACHE MISS -> QUERY MONGODB
+    // ==========================================
+
     if (!data) {
       console.log(`[CACHE MISS] ${cacheKey}`);
 
       const category = await this.categoryModel
-        .findOne({ slug: categorySlug })
+        .findOne({
+          slug: categorySlug,
+        })
         .lean()
         .exec();
 
@@ -102,10 +405,12 @@ export class ProductService {
         );
       }
 
-      // Lấy toàn bộ sản phẩm và thương hiệu thuộc danh mục
       const [products, brands] = await Promise.all([
+
         this.productModel
-          .find({ categoryId: category.id })
+          .find({
+            categoryId: category.id,
+          })
           .select({
             _id: 1,
             image: 1,
@@ -115,13 +420,17 @@ export class ProductService {
             categoryId: 1,
             screenTech: 1,
             screenSize: 1,
+            ram: 1,
+            ssd: 1,
             variants: 1,
           })
           .lean()
           .exec(),
 
         this.brandModel
-          .find({ categoryId: category.id })
+          .find({
+            categoryId: category.id,
+          })
           .select('id slug -_id')
           .lean()
           .exec(),
@@ -133,7 +442,7 @@ export class ProductService {
         brands,
       };
 
-      // 3. SAVE DATA TO REDIS
+      // SAVE ORIGINAL DATA TO REDIS
       try {
         await this.redisService.set(
           cacheKey,
@@ -142,37 +451,197 @@ export class ProductService {
         );
 
         console.log(`[CACHE SET] ${cacheKey}`);
+
       } catch {
         console.warn(`[CACHE SET FAILED] ${cacheKey}`);
       }
     }
 
-    // 4. FILTER BY BRAND
-    if (brandSlug) {
-      const brand = data.brands.find(
-        (brand) => brand.slug === brandSlug,
+    // ==========================================
+    // 7. FILTER BY BRAND
+    // ==========================================
+
+    let products = data.products;
+
+    if (selectedBrands.length > 0) {
+
+      const matchedBrands = data.brands.filter(
+        (brand) => selectedBrands.includes(brand.slug),
       );
 
-      if (!brand) {
+      if (matchedBrands.length !== selectedBrands.length) {
         throw new NotFoundException(
-          `Không tìm thấy thương hiệu có slug '${brandSlug}'`,
+          'Một hoặc nhiều thương hiệu không tồn tại trong danh mục',
         );
       }
 
-      return {
-        category: data.category,
-        products: data.products.filter(
-          (product) => product.brandId === brand.id,
+      const brandIds = new Set(
+        matchedBrands.map(
+          (brand) => String(brand.id),
         ),
-      };
+      );
+
+      products = products.filter(
+        (product) =>
+          brandIds.has(String(product.brandId)),
+      );
     }
 
-    // 5. RETURN ALL PRODUCTS BY CATEGORY
+    // ==========================================
+    // 8. DETERMINE CATEGORY
+    // ==========================================
+
+    const isPhone =
+      categorySlug === 'dien-thoai-di-dong';
+
+    const isLaptop =
+      categorySlug === 'may-tinh-xach-tay';
+
+    const isTablet =
+      categorySlug === 'may-tinh-bang';
+
+    const filterByPrice =
+      priceLimit !== undefined;
+
+    const filterByRam =
+      (isPhone || isLaptop) &&
+      selectedRam.length > 0;
+
+    const filterByStorage =
+      (isPhone || isTablet) &&
+      selectedStorage.length > 0;
+
+    const filterBySsd =
+      isLaptop &&
+      selectedSsd.length > 0;
+
+    const hasVariantFilters =
+      filterByPrice ||
+      filterByRam ||
+      filterByStorage ||
+      filterBySsd;
+
+    // ==========================================
+    // 9. FILTER PRODUCT VARIANTS
+    // ==========================================
+
+    if (hasVariantFilters) {
+
+      products = products
+        .map((product) => {
+
+          const productSpecs =
+            product as ProductWithVariants;
+
+          const variants: ProductVariant[] =
+            Array.isArray(productSpecs.variants)
+              ? productSpecs.variants
+              : [];
+
+          const matchedVariants = variants.filter(
+            (variant: ProductVariant) => {
+
+              // ==========================
+              // 9.1. FILTER PRICE
+              // ==========================
+
+              if (priceLimit !== undefined) {
+
+                const price = variant.price;
+
+                if (
+                  typeof price !== 'number' ||
+                  !Number.isFinite(price) ||
+                  price < 0 ||
+                  price > priceLimit
+                ) {
+                  return false;
+                }
+              }
+
+              // ==========================
+              // 9.2. FILTER RAM
+              // ==========================
+
+              if (filterByRam) {
+
+                const ramValue = normalizeCapacity(
+                  variant.ram ?? productSpecs.ram,
+                );
+
+                if (
+                  ramValue === null ||
+                  !selectedRam.includes(ramValue)
+                ) {
+                  return false;
+                }
+              }
+
+              // ==========================
+              // 9.3. FILTER STORAGE
+              // ==========================
+
+              if (filterByStorage) {
+
+                const storageValue = normalizeCapacity(
+                  variant.storage,
+                );
+
+                if (
+                  storageValue === null ||
+                  !selectedStorage.includes(storageValue)
+                ) {
+                  return false;
+                }
+              }
+
+              // ==========================
+              // 9.4. FILTER SSD
+              // ==========================
+
+              if (filterBySsd) {
+
+                const ssdValue = normalizeCapacity(
+                  variant.ssd ?? productSpecs.ssd,
+                );
+
+                if (
+                  ssdValue === null ||
+                  !selectedSsd.includes(ssdValue)
+                ) {
+                  return false;
+                }
+              }
+
+              return true;
+            },
+          );
+
+          return {
+            ...productSpecs,
+            variants: matchedVariants,
+          };
+        })
+
+        // REMOVE PRODUCTS WITHOUT MATCHING VARIANTS
+        .filter(
+          (product) => product.variants.length > 0,
+        );
+    }
+
+    // ==========================================
+    // 10. RETURN RESULT
+    // ==========================================
+
     return {
       category: data.category,
-      products: data.products,
+      products,
     };
   }
+
+
+
+
 
   // 2. GET -> brand list by category slug
   async getBrandListByCategorySlug(slug: string): Promise<{brands: Brand[];}>
