@@ -6,17 +6,34 @@ import { customerAxios } from "../../customer-axios";
 // CALL THROUGH API GATEWAY (NGINX)
 const PRODUCT_SERVICE_URL = "http://localhost/api/v1/customer-session/product-service";
 
+export type ProductListFilters = {
+  maxPrice?: string | number;
+  ram?: string;
+  storage?: string;
+  ssd?: string;
+};
+
 export const customerProductService = {
   // ======================================== PRODUCT MODULE =================================================//
 
-  // 1. (GET) PRODUCT LIST
-  async getProductList(category: string, brand?: string) {
+  // 1. (GET) PRODUCT LIST + FILTER
+  async getProductList(
+    category: string,
+    brand?: string,
+    filters: ProductListFilters = {},
+  ) {
     const response = await customerAxios.get(
       `${PRODUCT_SERVICE_URL}/product-list`,
       {
         params: {
           category,
           ...(brand && { brand }),
+          ...(filters.maxPrice !== undefined && filters.maxPrice !== '' && {
+            maxPrice: filters.maxPrice,
+          }),
+          ...(filters.ram && { ram: filters.ram }),
+          ...(filters.storage && { storage: filters.storage }),
+          ...(filters.ssd && { ssd: filters.ssd }),
         },
       },
     );
@@ -76,7 +93,7 @@ export const customerProductService = {
     return response.data;
   },
 
-  // 6. (POST) COMPARE LAPTOPS
+  // 6. (POST) COMPARE TABLETS
   async compareTablets(ids: string[]) {
     const response = await customerAxios.post(
       `${PRODUCT_SERVICE_URL}/compare-tablets`,

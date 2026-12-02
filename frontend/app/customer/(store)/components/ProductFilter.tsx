@@ -1,7 +1,12 @@
 'use client';
 
-import { useState } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useId, useRef, useState, useTransition } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import {
+  Check, ChevronRight, Cpu, HardDrive, Layers, Loader2,
+  RotateCcw, SlidersHorizontal, Wallet, X,
+} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 
 type Brand = {
   _id: string;
@@ -9,387 +14,284 @@ type Brand = {
   name: string;
   slug: string;
   categoryId: string;
+  image?: string;
 };
 
 type ProductFilterProps = {
   brands: Brand[];
   productCount: number;
+  categorySlug: string;
 };
 
-const RAM_OPTIONS = [3, 4, 6, 8, 12, 16];
-
-const STORAGE_OPTIONS = [
-  { value: '64', label: '64GB' },
-  { value: '128', label: '128GB' },
-  { value: '256', label: '256GB' },
-  { value: '512', label: '512GB' },
-  { value: '1024', label: '1TB' },
-];
+type FilterKey = 'brand' | 'ram' | 'storage' | 'ssd';
+type Filters = Record<FilterKey, string[]> & { maxPrice: number | null };
+type Option = { value: string; label: string };
 
 const PRICE_MAX = 100_000_000;
+const PRICE_STEP = 500_000;
+const PHONE_RAM = [3, 4, 6, 8, 12, 16, 24];
+const LAPTOP_RAM = [4, 8, 12, 16, 24, 32, 48, 64, 96, 128];
+const STORAGE_OPTIONS = [32, 64, 128, 256, 512, 1024, 2048];
+const SSD_OPTIONS = [128, 256, 512, 1024, 2048, 4096];
+const FILTER_KEYS: FilterKey[] = ['brand', 'ram', 'storage', 'ssd'];
 
-export default function ProductFilter({
-  brands,
-  productCount,
-}: ProductFilterProps) {
+const money = (value: number) => `${value.toLocaleString('vi-VN')}đ`;
+
+function emptyFilters(): Filters {
+  return { brand: [], ram: [], storage: [], ssd: [], maxPrice: null };
+}
+
+function readFilters(params: URLSearchParams, categorySlug: string): Filters {
+  const readList = (key: FilterKey) => [...new Set(params.getAll(key)
+    .flatMap((value) => value.split(','))
+    .map((value) => value.trim()).filter(Boolean))];
+  const rawPrice = params.get('maxPrice');
+  const price = rawPrice !== null && /^\d+$/.test(rawPrice) ? Number(rawPrice) : null;
+  const isPhone = categorySlug === 'dien-thoai-di-dong';
+  const isLaptop = categorySlug === 'may-tinh-xach-tay';
+  const isTablet = categorySlug === 'may-tinh-bang';
+  return {
+    brand: readList('brand'),
+    ram: isPhone || isLaptop ? readList('ram') : [],
+    storage: isPhone || isTablet ? readList('storage') : [],
+    ssd: isLaptop ? readList('ssd') : [],
+    maxPrice: price !== null && Number.isSafeInteger(price) && price >= 0 ? price : null,
+  };
+}
+
+function capacityLabel(value: string): string {
+  const size = Number(value);
+  return size >= 1024 && size % 1024 === 0 ? `${size / 1024}TB` : `${value}GB`;
+}
+
+function capacityOptions(values: number[]): Option[] {
+  return values.map((value) => ({ value: String(value), label: capacityLabel(String(value)) }));
+}
+
+function countFilters(filters: Filters): number {
+  return FILTER_KEYS.reduce((sum, key) => sum + filters[key].length, 0) + (filters.maxPrice !== null ? 1 : 0);
+}
+
+function GroupHeading({ icon: Icon, title, description, count }: {
+  icon: LucideIcon; title: string; description?: string; count?: number;
+}) {
+  return (
+    <div className="flex items-center gap-3">
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-teal-700">
+        <Icon className="h-5 w-5" aria-hidden="true" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <h3 className="text-sm font-bold text-slate-900 sm:text-base">{title}</h3>
+        {description && <p className="mt-0.5 text-xs leading-5 text-slate-500">{description}</p>}
+      </div>
+      {!!count && <span className="shrink-0 text-xs font-semibold text-teal-700">{count} đã chọn</span>}
+    </div>
+  );
+}
+
+function BrandLogo({ brand }: { brand: Brand }) {
+  const [failed, setFailed] = useState(false);
+  if (!brand.image || failed) {
+    return <span className="flex h-9 items-center justify-center text-lg font-extrabold text-slate-700" aria-hidden="true">{brand.name.slice(0, 2).toUpperCase()}</span>;
+  }
+  return (
+    // Logo thương hiệu lấy từ public/brand, giống thanh thương hiệu ngang.
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={`/brand/${encodeURIComponent(brand.image)}`} alt="" onError={() => setFailed(true)}
+      className="h-9 w-full max-w-24 object-contain" />
+  );
+}
+
+function BrandGroup({ brands, selected, onToggle }: {
+  brands: Brand[]; selected: string[]; onToggle: (value: string) => void;
+}) {
+  return (
+    <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+      <GroupHeading icon={Layers} title="Thương hiệu" description="Chọn một hoặc nhiều hãng yêu thích" count={selected.length} />
+      <div className="grid grid-cols-2 gap-2.5 min-[400px]:grid-cols-3 sm:grid-cols-4">
+        {[...brands].sort((a, b) => Number(a.id) - Number(b.id)).map((brand) => {
+          const active = selected.includes(brand.slug);
+          return (
+            <button key={brand.slug} type="button" aria-pressed={active} onClick={() => onToggle(brand.slug)}
+              className={`relative flex min-h-[90px] min-w-0 flex-col items-center justify-center gap-2 rounded-xl border px-2 py-3 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${active ? 'border-teal-600 bg-teal-50 ring-1 ring-teal-600' : 'border-slate-200 bg-white hover:border-teal-400 hover:bg-slate-50'}`}>
+              {active && <span className="absolute right-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-teal-600 text-white"><Check className="h-3 w-3" aria-hidden="true" /></span>}
+              <BrandLogo key={`${brand.slug}:${brand.image ?? ''}`} brand={brand} />
+              <span className={`max-w-full truncate text-xs font-semibold ${active ? 'text-teal-800' : 'text-slate-600'}`}>{brand.name}</span>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function FilterGroup({ title, icon, options, selected, onToggle }: {
+  title: string; icon: LucideIcon; options: Option[]; selected: string[]; onToggle: (value: string) => void;
+}) {
+  return (
+    <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+      <GroupHeading icon={icon} title={title} count={selected.length} />
+      <div className="flex flex-wrap gap-2">
+        {options.map((option) => {
+          const active = selected.includes(option.value);
+          return (
+            <button key={option.value} type="button" aria-pressed={active} onClick={() => onToggle(option.value)}
+              className={`inline-flex min-h-10 min-w-16 items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${active ? 'border-teal-600 bg-teal-50 text-teal-800 ring-1 ring-teal-600' : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-teal-400 hover:bg-white'}`}>
+              {option.label}{active && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+export default function ProductFilter({ brands, productCount, categorySlug }: ProductFilterProps) {
   const router = useRouter();
+  const pathname = usePathname();
   const searchParams = useSearchParams();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const [isPending, startTransition] = useTransition();
+  const [draft, setDraft] = useState<Filters>(emptyFilters);
 
-  const [open, setOpen] = useState(false);
+  const applied = readFilters(new URLSearchParams(searchParams.toString()), categorySlug);
+  const appliedCount = countFilters(applied);
+  const selectedCount = countFilters(draft);
+  const isPhone = categorySlug === 'dien-thoai-di-dong';
+  const isLaptop = categorySlug === 'may-tinh-xach-tay';
+  const isTablet = categorySlug === 'may-tinh-bang';
+  const priceCeiling = Math.max(PRICE_MAX, Math.ceil((applied.maxPrice ?? 0) / PRICE_STEP) * PRICE_STEP);
+  const priceProgress = Math.min(100, (draft.maxPrice ?? priceCeiling) / priceCeiling * 100);
+  const categoryName = isPhone ? 'Điện thoại di động' : isLaptop ? 'Máy tính xách tay' : isTablet ? 'Máy tính bảng' : 'Sản phẩm';
+  const presets = isLaptop ? [10, 15, 20, 30, 50] : isTablet ? [5, 10, 15, 20, 30] : [5, 10, 15, 25, 40];
 
-  const [selectedBrands, setSelectedBrands] = useState<string[]>(
-    searchParams.get('brand')?.split(',').filter(Boolean) || [],
-  );
+  const openFilter = () => {
+    setDraft(applied);
+    if (!dialogRef.current?.open) dialogRef.current?.showModal();
+  };
+  const closeFilter = () => dialogRef.current?.close();
 
-  const [maxPrice, setMaxPrice] = useState<number>(
-    Number(searchParams.get('maxPrice')) || PRICE_MAX,
-  );
-
-  const [selectedRam, setSelectedRam] = useState<number[]>(
-    searchParams
-      .get('ram')
-      ?.split(',')
-      .map(Number)
-      .filter(Boolean) || [],
-  );
-
-  const [selectedStorage, setSelectedStorage] = useState<string[]>(
-    searchParams.get('storage')?.split(',').filter(Boolean) || [],
-  );
-
-  // =========================
-  // BRAND
-  // =========================
-
-  const toggleBrand = (slug: string) => {
-    setSelectedBrands((prev) =>
-      prev.includes(slug)
-        ? prev.filter((item) => item !== slug)
-        : [...prev, slug],
-    );
+  const toggle = (key: FilterKey, value: string) => {
+    setDraft((prev) => ({ ...prev, [key]: prev[key].includes(value)
+      ? prev[key].filter((item) => item !== value) : [...prev[key], value] }));
   };
 
-  // =========================
-  // RAM
-  // =========================
-
-  const toggleRam = (ram: number) => {
-    setSelectedRam((prev) =>
-      prev.includes(ram)
-        ? prev.filter((item) => item !== ram)
-        : [...prev, ram],
-    );
-  };
-
-  // =========================
-  // STORAGE
-  // =========================
-
-  const toggleStorage = (storage: string) => {
-    setSelectedStorage((prev) =>
-      prev.includes(storage)
-        ? prev.filter((item) => item !== storage)
-        : [...prev, storage],
-    );
-  };
-
-  // =========================
-  // APPLY FILTER
-  // =========================
+  const setPrice = (value: number | null) => setDraft((prev) => ({ ...prev, maxPrice: value }));
 
   const applyFilter = () => {
     const params = new URLSearchParams(searchParams.toString());
-
-    if (selectedBrands.length > 0) {
-      params.set('brand', selectedBrands.join(','));
-    } else {
-      params.delete('brand');
-    }
-
-    if (maxPrice < PRICE_MAX) {
-      params.set('maxPrice', maxPrice.toString());
-    } else {
-      params.delete('maxPrice');
-    }
-
-    if (selectedRam.length > 0) {
-      params.set('ram', selectedRam.join(','));
-    } else {
-      params.delete('ram');
-    }
-
-    if (selectedStorage.length > 0) {
-      params.set('storage', selectedStorage.join(','));
-    } else {
-      params.delete('storage');
-    }
-
-    router.push(`?${params.toString()}`);
-
-    setOpen(false);
+    for (const key of FILTER_KEYS) params.delete(key);
+    if (draft.brand.length) params.set('brand', draft.brand.join(','));
+    if ((isPhone || isLaptop) && draft.ram.length) params.set('ram', draft.ram.join(','));
+    if ((isPhone || isTablet) && draft.storage.length) params.set('storage', draft.storage.join(','));
+    if (isLaptop && draft.ssd.length) params.set('ssd', draft.ssd.join(','));
+    if (draft.maxPrice !== null) params.set('maxPrice', String(draft.maxPrice));
+    else params.delete('maxPrice');
+    params.delete('page');
+    const query = params.toString();
+    closeFilter();
+    if (query === searchParams.toString()) return;
+    startTransition(() => router.push(query ? `${pathname}?${query}` : pathname, { scroll: false }));
   };
 
-  // =========================
-  // CLEAR
-  // =========================
-
-  const clearFilter = () => {
-    setSelectedBrands([]);
-    setMaxPrice(PRICE_MAX);
-    setSelectedRam([]);
-    setSelectedStorage([]);
-  };
-
-  // =========================
-  // SELECTED COUNT
-  // =========================
-
-  const selectedCount =
-    selectedBrands.length +
-    selectedRam.length +
-    selectedStorage.length +
-    (maxPrice < PRICE_MAX ? 1 : 0);
+  const chips = FILTER_KEYS.flatMap((key) => draft[key].map((value) => ({
+    key, value,
+    label: key === 'brand' ? (brands.find((brand) => brand.slug === value)?.name ?? value)
+      : `${key === 'ram' ? 'RAM ' : key === 'ssd' ? 'SSD ' : ''}${capacityLabel(value)}`,
+  })));
 
   return (
     <>
-      {/* FILTER BUTTON */}
-      <button
-        onClick={() => setOpen(true)}
-        className="rounded-lg border border-gray-300 bg-white px-5 py-2.5 text-sm font-medium text-gray-700 transition hover:border-red-500 hover:text-red-500"
-      >
-        Bộ lọc
-        {selectedCount > 0 && (
-          <span className="ml-2 rounded-full bg-red-500 px-2 py-0.5 text-xs text-white">
-            {selectedCount}
-          </span>
-        )}
+      <button type="button" disabled={isPending} aria-haspopup="dialog" onClick={openFilter}
+        className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-teal-200 bg-white px-4 py-2.5 text-sm font-bold text-teal-800 shadow-sm transition hover:border-teal-500 hover:bg-teal-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 disabled:opacity-60">
+        {isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <SlidersHorizontal className="h-4 w-4" />}
+        {isPending ? 'Đang lọc...' : 'Bộ lọc'}
+        {appliedCount > 0 && <span className="flex h-6 min-w-6 items-center justify-center rounded-full bg-teal-600 px-1.5 text-xs text-white">{appliedCount}</span>}
       </button>
 
-      {/* OVERLAY */}
-      {open && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-          onClick={() => setOpen(false)}
-        >
-          {/* POPUP */}
-          <div
-            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* HEADER */}
-            <div className="border-b px-6 py-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-xl font-bold text-gray-900">
-                  Bộ lọc
-                </h2>
-
-                <button
-                  onClick={() => setOpen(false)}
-                  className="text-2xl text-gray-400 hover:text-gray-700"
+      <dialog ref={dialogRef} aria-labelledby={titleId}
+        onClick={(event) => { if (event.target === event.currentTarget) closeFilter(); }}
+        className="fixed inset-0 m-auto max-h-[92dvh] w-[calc(100%_-_1.5rem)] max-w-[760px] overflow-hidden rounded-3xl border-0 bg-white p-0 text-slate-900 shadow-2xl backdrop:bg-slate-950/50 backdrop:backdrop-blur-sm">
+        <div className="flex max-h-[92dvh] flex-col">
+          {/* HEADER */}
+          <header className="shrink-0 border-b border-slate-200 bg-white px-4 py-4 sm:px-6 sm:py-5">
+            <div className="flex items-center gap-3">
+              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-teal-600 text-white shadow-sm"><SlidersHorizontal className="h-6 w-6" aria-hidden="true" /></span>
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-semibold text-teal-700">{categoryName}</p>
+                <h2
+                  id={titleId}
+                  className="text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl"
                 >
-                  ×
-                </button>
+                  Bộ lọc sản phẩm
+                </h2>
               </div>
-
-              {/* SELECTED FILTERS */}
-              {selectedCount > 0 && (
-                <div className="mt-4">
-                  <div className="mb-2 text-sm font-medium text-gray-700">
-                    Đã chọn
-                  </div>
-
-                  <div className="flex flex-wrap gap-2">
-
-                    {selectedBrands.map((slug) => {
-                      const brand = brands.find(
-                        (item) => item.slug === slug,
-                      );
-
-                      return (
-                        <span
-                          key={slug}
-                          className="rounded-full bg-red-50 px-3 py-1 text-sm text-red-600"
-                        >
-                          {brand?.name || slug}
-                        </span>
-                      );
-                    })}
-
-                    {maxPrice < PRICE_MAX && (
-                      <span className="rounded-full bg-red-50 px-3 py-1 text-sm text-red-600">
-                        ≤ {maxPrice.toLocaleString('vi-VN')}đ
-                      </span>
-                    )}
-
-                    {selectedRam.map((ram) => (
-                      <span
-                        key={ram}
-                        className="rounded-full bg-red-50 px-3 py-1 text-sm text-red-600"
-                      >
-                        RAM {ram}GB
-                      </span>
-                    ))}
-
-                    {selectedStorage.map((storage) => {
-                      const option = STORAGE_OPTIONS.find(
-                        (item) => item.value === storage,
-                      );
-
-                      return (
-                        <span
-                          key={storage}
-                          className="rounded-full bg-red-50 px-3 py-1 text-sm text-red-600"
-                        >
-                          {option?.label}
-                        </span>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+              <button type="button" autoFocus aria-label="Đóng bộ lọc" onClick={closeFilter} className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"><X className="h-5 w-5" /></button>
             </div>
+          </header>
 
-            {/* CONTENT */}
-            <div className="flex-1 overflow-y-auto px-6 py-5">
-
-              {/* HÃNG */}
-              <div className="mb-7">
-                <h3 className="mb-3 text-base font-semibold text-gray-900">
-                  Hãng
-                </h3>
-
+          {/* CONTENT */}
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain bg-slate-50 p-4 sm:p-6">
+            {selectedCount > 0 && (
+              <section className="space-y-3 rounded-2xl border border-teal-100 bg-teal-50/70 p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-teal-900">Đã chọn ({selectedCount})</h3>
+                  <button type="button" onClick={() => setDraft(emptyFilters())} className="text-xs font-semibold text-teal-800 hover:underline">Bỏ tất cả</button>
+                </div>
                 <div className="flex flex-wrap gap-2">
-                  {brands.map((brand) => {
-                    const selected = selectedBrands.includes(
-                      brand.slug,
-                    );
-
-                    return (
-                      <button
-                        key={brand._id}
-                        onClick={() => toggleBrand(brand.slug)}
-                        className={`rounded-lg border px-4 py-2 text-sm font-medium transition ${
-                          selected
-                            ? 'border-red-500 bg-red-50 text-red-600'
-                            : 'border-gray-200 bg-white text-gray-700 hover:border-red-400'
-                        }`}
-                      >
-                        {brand.name}
-                      </button>
-                    );
-                  })}
+                  {chips.map(({ key, value, label }) => (
+                    <button type="button" key={`${key}:${value}`} aria-label={`Bỏ ${label}`} onClick={() => toggle(key, value)} className="inline-flex items-center gap-1.5 rounded-full border border-teal-200 bg-white px-3 py-1.5 text-xs font-semibold text-teal-800 hover:border-teal-600"><span>{label}</span><X className="h-3 w-3" /></button>
+                  ))}
+                  {draft.maxPrice !== null && <button type="button" aria-label="Bỏ giới hạn giá" onClick={() => setPrice(null)} className="inline-flex items-center gap-1.5 rounded-full border border-teal-200 bg-white px-3 py-1.5 text-xs font-semibold text-teal-800">≤ {money(draft.maxPrice)}<X className="h-3 w-3" /></button>}
                 </div>
+              </section>
+            )}
+
+            {brands.length > 0 && <BrandGroup brands={brands} selected={draft.brand} onToggle={(value) => toggle('brand', value)} />}
+
+            {/* PRICE */}
+            <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+              <GroupHeading icon={Wallet} title="Khoảng giá" description="Lọc theo giá gốc của sản phẩm" />
+              <div className="grid grid-cols-2 gap-3">
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5"><p className="text-xs text-slate-500">Từ</p><p className="mt-1 text-sm font-bold">0đ</p></div>
+                <div className="rounded-xl border border-teal-200 bg-teal-50 px-3 py-2.5"><p className="text-xs text-teal-700">Đến</p><p className="mt-1 text-sm font-extrabold text-teal-800">{draft.maxPrice === null ? 'Không giới hạn' : money(draft.maxPrice)}</p></div>
               </div>
-
-              {/* GIÁ */}
-              <div className="mb-7">
-                <h3 className="mb-3 text-base font-semibold text-gray-900">
-                  Giá
-                </h3>
-
-                <div className="px-2">
-                  <input
-                    type="range"
-                    min={0}
-                    max={PRICE_MAX}
-                    step={1_000_000}
-                    value={maxPrice}
-                    onChange={(e) =>
-                      setMaxPrice(Number(e.target.value))
-                    }
-                    className="w-full accent-red-500"
-                  />
-
-                  <div className="mt-2 flex justify-between text-sm text-gray-500">
-                    <span>0đ</span>
-
-                    <span className="font-medium text-red-600">
-                      {maxPrice.toLocaleString('vi-VN')}đ
-                    </span>
-
-                    <span>100tr</span>
-                  </div>
-                </div>
+              <div className="px-1 py-2">
+                <input aria-label="Giá tối đa" type="range" min={0} max={priceCeiling} step={PRICE_STEP} value={draft.maxPrice ?? priceCeiling}
+                  onChange={(event) => setPrice(Number(event.target.value))}
+                  className="h-2 w-full cursor-pointer appearance-none rounded-full accent-teal-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-4 [&::-webkit-slider-thumb]:h-5 [&::-webkit-slider-thumb]:w-5 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-white [&::-webkit-slider-thumb]:bg-teal-600 [&::-webkit-slider-thumb]:shadow-md [&::-moz-range-thumb]:h-4 [&::-moz-range-thumb]:w-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-white [&::-moz-range-thumb]:bg-teal-600"
+                  style={{ background: `linear-gradient(to right, #0d9488 0%, #0d9488 ${priceProgress}%, #e2e8f0 ${priceProgress}%, #e2e8f0 100%)` }} />
+                <div className="mt-2 flex justify-between text-xs text-slate-500"><span>0đ</span><span>{money(priceCeiling)}</span></div>
               </div>
-
-              {/* RAM */}
-              <div className="mb-7">
-                <h3 className="mb-3 text-base font-semibold text-gray-900">
-                  RAM
-                </h3>
-
-                <div className="flex flex-wrap gap-2">
-                  {RAM_OPTIONS.map((ram) => {
-                    const selected = selectedRam.includes(ram);
-
-                    return (
-                      <button
-                        key={ram}
-                        onClick={() => toggleRam(ram)}
-                        className={`min-w-16 rounded-lg border px-4 py-2 text-sm font-medium transition ${
-                          selected
-                            ? 'border-red-500 bg-red-50 text-red-600'
-                            : 'border-gray-200 bg-white text-gray-700 hover:border-red-400'
-                        }`}
-                      >
-                        {ram}GB
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="flex flex-wrap gap-2">
+                {[null, ...presets.map((value) => value * 1_000_000)].map((value) => (
+                  <button type="button" key={value ?? 'all'} aria-pressed={draft.maxPrice === value} onClick={() => setPrice(value)}
+                    className={`rounded-xl border px-3 py-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${draft.maxPrice === value ? 'border-teal-600 bg-teal-50 text-teal-800' : 'border-slate-200 text-slate-600 hover:border-teal-400'}`}>
+                    {value === null ? 'Không giới hạn' : `≤ ${value / 1_000_000} triệu`}
+                  </button>
+                ))}
               </div>
+            </section>
 
-              {/* DUNG LƯỢNG */}
-              <div>
-                <h3 className="mb-3 text-base font-semibold text-gray-900">
-                  Dung lượng
-                </h3>
-
-                <div className="flex flex-wrap gap-2">
-                  {STORAGE_OPTIONS.map((option) => {
-                    const selected = selectedStorage.includes(
-                      option.value,
-                    );
-
-                    return (
-                      <button
-                        key={option.value}
-                        onClick={() =>
-                          toggleStorage(option.value)
-                        }
-                        className={`rounded-lg border px-4 py-2 text-sm font-medium transition ${
-                          selected
-                            ? 'border-red-500 bg-red-50 text-red-600'
-                            : 'border-gray-200 bg-white text-gray-700 hover:border-red-400'
-                        }`}
-                      >
-                        {option.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            {/* FOOTER */}
-            <div className="flex items-center justify-between border-t px-6 py-4">
-              <button
-                onClick={clearFilter}
-                className="text-sm font-medium text-gray-500 hover:text-red-500"
-              >
-                Xóa tất cả
-              </button>
-
-              <button
-                onClick={applyFilter}
-                className="rounded-lg bg-red-500 px-6 py-2.5 text-sm font-semibold text-white transition hover:bg-red-600"
-              >
-                Xem {productCount} kết quả
-              </button>
-            </div>
+            {(isPhone || isLaptop) && <FilterGroup icon={Cpu} title="RAM" options={capacityOptions(isPhone ? PHONE_RAM : LAPTOP_RAM)} selected={draft.ram} onToggle={(value) => toggle('ram', value)} />}
+            {(isPhone || isTablet) && <FilterGroup icon={HardDrive} title="Dung lượng" options={capacityOptions(STORAGE_OPTIONS)} selected={draft.storage} onToggle={(value) => toggle('storage', value)} />}
+            {isLaptop && <FilterGroup icon={HardDrive} title="Ổ cứng SSD" options={capacityOptions(SSD_OPTIONS)} selected={draft.ssd} onToggle={(value) => toggle('ssd', value)} />}
           </div>
+
+          {/* FOOTER */}
+          <footer className="shrink-0 border-t border-slate-200 bg-white px-4 py-4 sm:px-6">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-1 text-xs text-slate-500">
+              <span>Hiện có <strong className="text-slate-800">{productCount.toLocaleString('vi-VN')}</strong> sản phẩm</span>
+              <span>{selectedCount} tiêu chí đã chọn</span>
+            </div>
+            <div className="grid grid-cols-[auto_1fr] gap-3">
+              <button type="button" onClick={() => setDraft(emptyFilters())} className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl border border-slate-200 px-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 sm:px-5"><RotateCcw className="h-4 w-4" />Xóa tất cả</button>
+              <button type="button" onClick={applyFilter} className="inline-flex min-h-12 items-center justify-center gap-2 rounded-xl bg-teal-600 px-4 text-sm font-bold text-white shadow-sm transition hover:bg-teal-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2">Áp dụng bộ lọc<ChevronRight className="h-4 w-4" /></button>
+            </div>
+          </footer>
         </div>
-      )}
+      </dialog>
     </>
   );
 }

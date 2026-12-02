@@ -8,9 +8,28 @@ export class ProductController
 
   // 1.
   // GET http://localhost:3003/api/v1/products?category=slug
+  // @Get('product-list')
+  // async getProductListByCategorySlug(@Query('category') categorySlug: string, @Query('brand') brandSlug?: string) {
+  //   return this.productService.getProductListByCategorySlug(categorySlug, brandSlug);
+  // }
+  // 1. GET -> PRODUCT LIST + FILTER
   @Get('product-list')
-  async getProductListByCategorySlug(@Query('category') categorySlug: string, @Query('brand') brandSlug?: string) {
-    return this.productService.getProductListByCategorySlug(categorySlug, brandSlug);
+  async getProductListByCategorySlug(
+    @Query('category') categorySlug: string,
+    @Query('brand') brandSlug?: string,
+    @Query('maxPrice') maxPrice?: string,
+    @Query('ram') ram?: string,
+    @Query('storage') storage?: string,
+    @Query('ssd') ssd?: string,
+  ) {
+    return this.productService.getProductListByCategorySlug(
+      categorySlug,
+      brandSlug,
+      maxPrice,
+      ram,
+      storage,
+      ssd,
+    );
   }
 
   // 2.
