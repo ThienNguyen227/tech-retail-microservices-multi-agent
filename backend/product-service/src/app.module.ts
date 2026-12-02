@@ -17,6 +17,10 @@ import { CompareTabletModule } from './ai_session/compare_product/compare_tablet
 
 import { GetProductPriceModule } from './ai_session/get_product_price/get_product_price.module';
 
+// ADMIN-SESSION
+import { CategoryAdminModule } from './admin_session/category/category.module';
+import { ProductListAdminModule } from './admin_session/product_list/product_list.module';
+
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -50,6 +54,10 @@ import { GetProductPriceModule } from './ai_session/get_product_price/get_produc
 
     /// 4. 
     GetProductPriceModule,
+
+    // ADMIN-SESSION
+    CategoryAdminModule,
+    ProductListAdminModule,
 
 
   ],
