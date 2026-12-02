@@ -1,9 +1,10 @@
-import { StoreFlatList } from '@/components/store-scroll-to-top';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Image as RNImage, Pressable, ScrollView, Text, View } from 'react-native';
+import { isAxiosError } from 'axios';
 import { useLocalSearchParams, router } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Image as RNImage, Pressable, ScrollView, Text, View } from 'react-native';
 
-import ProductFilter from '@/components/product-filter';
+import { StoreFlatList } from '@/components/store-scroll-to-top';
+import ProductFilter, { emptyFilters, readFilters, type Brand, type Filters } from '@/components/product-filter';
 import ProductComparePhoneBar from '@/components/product-compare-phone-bar';
 import ProductCompareLaptopBar from '@/components/product-compare-laptop-bar';
 import ProductCompareTabletBar from '@/components/product-compare-tablet-bar';
@@ -14,89 +15,144 @@ import TabletProductCard from '@/components/tablet-product-card';
 import { customerProductService } from '@/lib/axios/services/customer-services/product_service';
 import { customerPromotionService } from '@/lib/axios/services/customer-services/promotion_service';
 
-type Brand = { _id?: string; id?: string; image?: string; name: string; slug: string };
-
-const PRICE_MAX = 100000000;
-
 function getKind(slug: string) {
   if (slug === 'dien-thoai-di-dong') return 'phone';
   if (slug === 'may-tinh-xach-tay') return 'laptop';
   return 'tablet';
 }
 
+function getServiceError(error: unknown, fallback: string) {
+  const message = isAxiosError(error) ? error.response?.data?.message : undefined;
+  return typeof message === 'string' && message ? message : fallback;
+}
+
 export default function ProductCategoryPage() {
-  const { slug: rawSlug, brand: rawBrand } = useLocalSearchParams<{ slug: string; brand?: string }>();
-  const slug = Array.isArray(rawSlug) ? rawSlug[0] : rawSlug ?? '';
-  const initialBrands = (Array.isArray(rawBrand) ? rawBrand[0] : rawBrand ?? '').split(',').filter(Boolean);
+  const params = useLocalSearchParams<{
+    slug: string;
+    brand?: string | string[];
+    maxPrice?: string | string[];
+    ram?: string | string[];
+    storage?: string | string[];
+    ssd?: string | string[];
+  }>();
+  const slug = Array.isArray(params.slug) ? params.slug[0] : (params.slug ?? '');
   const kind = getKind(slug);
+  const applied = readFilters(params, slug);
+  const brand = applied.brand.join(',');
+  const ram = applied.ram.join(',');
+  const storage = applied.storage.join(',');
+  const ssd = applied.ssd.join(',');
+  const maxPrice = applied.maxPrice ?? undefined;
+  const hasFilters = Boolean(brand || ram || storage || ssd || maxPrice !== undefined);
   const [products, setProducts] = useState<Product[]>([]);
   const [brands, setBrands] = useState<Brand[]>([]);
   const [promotions, setPromotions] = useState<PromotionDiscount[]>([]);
-  const [selectedBrands, setSelectedBrands] = useState(initialBrands);
-  const [selectedRam, setSelectedRam] = useState<number[]>([]);
-  const [selectedStorage, setSelectedStorage] = useState<string[]>([]);
-  const [maxPrice, setMaxPrice] = useState(PRICE_MAX);
-  const [filterVisible, setFilterVisible] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const refreshRequested = useRef(false);
   const [error, setError] = useState('');
+  const [brandError, setBrandError] = useState('');
+  const [promotionError, setPromotionError] = useState('');
 
   useEffect(() => {
+    if (!slug) return;
+
     let active = true;
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
       if (!refreshRequested.current) setLoading(true);
       setError('');
-    }, 0);
-    Promise.all([
-      customerProductService.getProductList(slug, selectedBrands.join(',')),
-      customerProductService.getBrandList(slug),
-    ]).then(async ([productData, brandData]) => {
-      if (!active) return;
-      const loadedProducts = (productData?.products ?? []) as Product[];
-      setProducts(loadedProducts);
-      setBrands((brandData?.brands ?? []) as Brand[]);
-      const skus = loadedProducts.flatMap((product) => (product.variants ?? []).map((variant) => variant.sku));
-      if (skus.length && ['phone', 'laptop', 'tablet'].includes(kind)) {
-        try {
-          const promotionData = await customerPromotionService.getDirectDiscounts(skus);
-          if (active) setPromotions((promotionData?.discounts ?? promotionData ?? []) as PromotionDiscount[]);
-        } catch {
-          if (active) setPromotions([]);
+      setBrandError('');
+      setPromotionError('');
+
+      try {
+        // Hai API được tải song song nhưng lỗi của từng API được xử lý độc lập.
+        const [productResult, brandResult] = await Promise.allSettled([
+          customerProductService.getProductList(slug, brand || undefined, { maxPrice, ram, storage, ssd }),
+          customerProductService.getBrandList(slug),
+        ]);
+        if (!active) return;
+
+        if (brandResult.status === 'fulfilled' && Array.isArray(brandResult.value?.brands)) {
+          setBrands(brandResult.value.brands);
+        } else {
+          setBrands([]);
+          setBrandError(brandResult.status === 'rejected'
+            ? getServiceError(brandResult.reason, 'Không thể tải bộ lọc thương hiệu.')
+            : 'Dữ liệu danh sách thương hiệu trả về không hợp lệ.');
+        }
+
+        if (productResult.status !== 'fulfilled' || !Array.isArray(productResult.value?.products)) {
+          setProducts([]);
+          setPromotions([]);
+          setError(productResult.status === 'rejected'
+            ? getServiceError(productResult.reason, 'Không thể tải danh sách sản phẩm. Vui lòng thử lại.')
+            : 'Dữ liệu danh sách sản phẩm trả về không hợp lệ.');
+          return;
+        }
+
+        const loadedProducts: Product[] = productResult.value.products;
+        const skus = [...new Set(loadedProducts.flatMap(
+          (product) => (product.variants ?? []).map((variant) => variant.sku),
+        ))];
+        setProducts(loadedProducts);
+        setPromotions([]);
+
+        if (skus.length > 0) {
+          try {
+            const result = await customerPromotionService.getDirectDiscounts(skus);
+            if (!active) return;
+
+            const discounts = result?.discounts ?? result;
+            if (Array.isArray(discounts)) {
+              setPromotions(discounts);
+            } else {
+              setPromotionError('Dữ liệu khuyến mãi trả về không hợp lệ.');
+            }
+          } catch (requestError) {
+            if (active) {
+              setPromotionError(getServiceError(requestError, 'Chưa tải được thông tin khuyến mãi.'));
+            }
+          }
+        }
+      } finally {
+        if (active) {
+          setLoading(false);
+          setRefreshing(false);
+          refreshRequested.current = false;
         }
       }
-    }).catch(() => {
-      if (active) setError('Không thể tải danh sách sản phẩm. Vui lòng thử lại.');
-    }).finally(() => {
-      if (active) { setLoading(false); setRefreshing(false); refreshRequested.current = false; }
-    });
+    }, 0);
+
     return () => {
       active = false;
       clearTimeout(timer);
     };
-  }, [kind, selectedBrands, slug, refreshKey]);
+  }, [slug, brand, maxPrice, ram, storage, ssd, refreshKey]);
 
-  const filteredProducts = useMemo(() => products.filter((product) => {
-    const variants = product.variants ?? [];
-    return variants.some((variant) => {
-      if (variant.price > maxPrice) return false;
-      if (kind === 'laptop' && selectedRam.length && !selectedRam.includes(Number.parseInt(variant.ram ?? '', 10))) return false;
-      if (kind !== 'laptop' && selectedStorage.length && !selectedStorage.includes(variant.storage ?? '')) return false;
-      return true;
+  const applyFilter = (filters: Filters) => {
+    router.setParams({
+      brand: filters.brand.join(',') || undefined,
+      maxPrice: filters.maxPrice === null ? undefined : String(filters.maxPrice),
+      ram: filters.ram.join(',') || undefined,
+      storage: filters.storage.join(',') || undefined,
+      ssd: filters.ssd.join(',') || undefined,
+      page: undefined,
     });
-  }), [kind, maxPrice, products, selectedRam, selectedStorage]);
+  };
 
-  const categoryName = slug === 'dien-thoai-di-dong' ? 'Điện thoại' : slug === 'may-tinh-xach-tay' ? 'Laptop' : 'Máy tính bảng';
-  const toggle = <T,>(values: T[], value: T, setter: (next: T[]) => void) => setter(values.includes(value) ? values.filter((item) => item !== value) : [...values, value]);
-  const applyFilter = () => {
-    setFilterVisible(false);
-    const params = new URLSearchParams();
-    if (selectedBrands.length) params.set('brand', selectedBrands.join(','));
-    if (maxPrice < PRICE_MAX) params.set('maxPrice', String(maxPrice));
-    if (selectedRam.length) params.set('ram', selectedRam.join(','));
-    if (selectedStorage.length) params.set('storage', selectedStorage.join(','));
-    router.replace(`/customer/product-category/${slug}${params.toString() ? `?${params}` : ''}` as never);
+  // Thanh thương hiệu ngang chỉ chọn một hãng và giữ các tiêu chí còn lại.
+  const selectBrand = (brandSlug?: string) => {
+    applyFilter({ ...applied, brand: brandSlug ? [brandSlug] : [] });
+  };
+
+  const clearFilters = () => applyFilter(emptyFilters());
+  const reload = () => setRefreshKey((key) => key + 1);
+  const onRefresh = () => {
+    if (loading || refreshRequested.current) return;
+    refreshRequested.current = true;
+    setRefreshing(true);
+    reload();
   };
 
   const renderProduct = useCallback(({ item }: { item: Product }) => (
@@ -113,62 +169,62 @@ export default function ProductCategoryPage() {
 
   return (
     <View className="flex-1 bg-[#f5f8fa]">
-      {brands.length ? (
-        <View className="bg-[#f5f8fa] px-4 pb-1 pt-2">
-          <View
-            className="rounded-2xl border border-slate-200 bg-white p-3"
-            style={{ height: 80}}
-          >
-            <Text className="mb-2 text-xs font-bold text-slate-800">
-              Lọc theo thương hiệu {categoryName}
-            </Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <Pressable
-                onPress={() => setSelectedBrands([])}
-                className={`mr-2 items-center justify-center rounded-xl border ${
-                  !selectedBrands.length
-                    ? 'border-teal-600 bg-teal-600'
-                    : 'border-slate-200 bg-slate-100'
-                }`}
-                style={{ height: 32, width: 68 }}
-              >
-                <Text className={!selectedBrands.length ? 'text-xs font-bold text-white' : 'text-xs text-slate-600'}>
-                  Tất cả
-                </Text>
-              </Pressable>
-              {brands.map((brand) => (
-                <Pressable
-                  key={brand.slug}
-                  onPress={() => setSelectedBrands([brand.slug])}
-                  accessibilityLabel={brand.name}
-                  className={`mr-2 items-center justify-center rounded-xl border ${
-                    selectedBrands.includes(brand.slug)
-                      ? 'border-teal-500 bg-teal-50'
-                      : 'border-slate-200 bg-white'
-                  }`}
-                  style={{ height: 32, width: 68 }}
-                >
-                  {brand.image ? (
-                    <RNImage
-                      source={{ uri: `${FRONTEND_ASSET_URL}/brand/${brand.image}` }}
-                      accessibilityLabel={brand.name}
-                      style={{ width: 48, height: 20 }}
-                      resizeMode="contain"
-                    />
-                  ) : (
-                    <Text className="text-center text-[11px] text-slate-600">{brand.name}</Text>
-                  )}
-                </Pressable>
-              ))}
-            </ScrollView>
+      <View className="bg-[#f5f8fa] px-4 pb-1 pt-2">
+        <View className="gap-2 rounded-2xl border border-slate-200 bg-white p-3">
+          <View className="flex-row items-center justify-between gap-2">
+            <Text className="flex-1 text-sm font-bold text-slate-800">Bộ lọc sản phẩm</Text>
+            <ProductFilter
+              brands={brands}
+              productCount={products.length}
+              categorySlug={slug}
+              applied={applied}
+              loading={loading || refreshing}
+              onApply={applyFilter}
+            />
           </View>
+          {brands.length > 0 && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerClassName="gap-2">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: !brand }}
+                onPress={() => selectBrand()}
+                className={`h-9 min-w-[76px] items-center justify-center rounded-xl border px-2 ${!brand ? 'border-teal-600 bg-teal-600' : 'border-slate-200 bg-slate-50'}`}
+              >
+                <Text className={`text-xs font-semibold ${!brand ? 'text-white' : 'text-slate-600'}`}>Tất cả hãng</Text>
+              </Pressable>
+              {[...brands].sort((a, b) => Number(a.id) - Number(b.id)).map((item) => {
+                const selected = applied.brand.length === 1 && applied.brand[0] === item.slug;
+
+                return (
+                  <Pressable
+                    key={item.slug}
+                    accessibilityLabel={item.name}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    onPress={() => selectBrand(item.slug)}
+                    className={`h-9 w-[68px] items-center justify-center rounded-xl border px-1 ${selected ? 'border-teal-500 bg-teal-50' : 'border-slate-200 bg-white'}`}
+                  >
+                    {item.image ? (
+                      <RNImage
+                        source={{ uri: `${FRONTEND_ASSET_URL}/brand/${encodeURIComponent(item.image)}` }}
+                        style={{ width: 48, height: 20 }}
+                        resizeMode="contain"
+                      />
+                    ) : (
+                      <Text numberOfLines={1} className="text-center text-[11px] text-slate-600">{item.name}</Text>
+                    )}
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          )}
         </View>
-      ) : null}
+      </View>
       <StoreFlatList
         style={{ flex: 1 }}
         refreshing={refreshing}
-        onRefresh={() => { if (!loading && !refreshRequested.current) { refreshRequested.current = true; setRefreshing(true); setRefreshKey((value) => value + 1); } }}
-        data={loading || error ? [] : filteredProducts}
+        onRefresh={onRefresh}
+        data={loading || error ? [] : products}
         keyExtractor={(item) => item.slug}
         renderItem={renderProduct}
         contentContainerClassName="px-4 pb-10 pt-4"
@@ -179,42 +235,63 @@ export default function ProductCategoryPage() {
         windowSize={7}
         removeClippedSubviews={false}
         ListHeaderComponent={
-          <View className="mb-4 flex-row items-center justify-between">
-            <View>
-              <Text className="text-lg font-bold text-slate-900">Danh sách sản phẩm</Text>
-              <Text className="mt-1 text-xs text-slate-500">
-                Hiển thị {filteredProducts.length} sản phẩm
+          <View className="mb-4 gap-2">
+            {!loading && !error && brandError && (
+              <View className="gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3">
+                <Text className="text-sm font-semibold text-amber-800">{brandError}</Text>
+                <View className="flex-row flex-wrap items-center gap-4">
+                  <Pressable accessibilityRole="button" onPress={reload} className="min-h-11 justify-center">
+                    <Text className="text-sm font-semibold text-teal-700">Thử lại</Text>
+                  </Pressable>
+                  {!!brand && (
+                    <Pressable accessibilityRole="button" onPress={() => selectBrand()} className="min-h-11 justify-center">
+                      <Text className="text-sm font-semibold text-teal-700">Bỏ lọc thương hiệu</Text>
+                    </Pressable>
+                  )}
+                </View>
+              </View>
+            )}
+            {!loading && !error && promotionError && (
+              <View className="rounded-xl border border-amber-200 bg-amber-50 p-3">
+                <Text className="text-sm font-semibold text-amber-800">{promotionError}</Text>
+                <Text className="mt-1 text-xs text-amber-800">Vui lòng kiểm tra giá trước khi đặt hàng.</Text>
+              </View>
+            )}
+            <Text className="text-lg font-bold text-slate-900">Danh sách sản phẩm</Text>
+            {!loading && !error && (
+              <Text className="text-xs text-slate-500">
+                Hiển thị {products.length} sản phẩm{hasFilters ? ' theo bộ lọc đã chọn' : ''}
               </Text>
-            </View>
-            <Pressable
-              onPress={() => setFilterVisible(true)}
-              className="rounded-xl border border-slate-200 bg-white px-3 py-2"
-            >
-              <Text className="font-semibold text-slate-700">Bộ lọc</Text>
-            </Pressable>
+            )}
           </View>
         }
         ListEmptyComponent={
           loading ? (
             <ActivityIndicator className="mt-12" color="#168b87" />
-          ) : error ? (
-            <View className="rounded-2xl bg-white p-8">
-              <Text className="text-center text-red-600">{error}</Text>
-            </View>
           ) : (
-            <View className="rounded-3xl border border-dashed border-slate-300 bg-white p-10">
-              <Text className="text-center text-lg font-bold text-slate-800">
-                Chưa có sản phẩm phù hợp
+            <View className="items-center gap-3 rounded-2xl border border-slate-200 bg-white p-6">
+              <Text className={`text-center text-base font-bold ${error ? 'text-red-600' : 'text-slate-800'}`}>
+                {error || 'Chưa có sản phẩm phù hợp'}
               </Text>
-              <Text className="mt-2 text-center text-sm text-slate-500">
-                Thử chọn thương hiệu hoặc bộ lọc khác.
-              </Text>
+              {error ? (
+                <Pressable accessibilityRole="button" onPress={reload} className="min-h-11 justify-center">
+                  <Text className="text-sm font-semibold text-teal-700">Thử lại</Text>
+                </Pressable>
+              ) : (
+                <Text className="text-center text-sm text-slate-500">
+                  Thử thay đổi bộ lọc hoặc quay lại xem tất cả sản phẩm trong danh mục.
+                </Text>
+              )}
+              {hasFilters && (
+                <Pressable accessibilityRole="button" onPress={clearFilters} className="min-h-11 justify-center rounded-xl bg-teal-600 px-4">
+                  <Text className="text-center text-sm font-semibold text-white">Xóa bộ lọc và xem tất cả</Text>
+                </Pressable>
+              )}
             </View>
           )
         }
       />
       {kind === 'phone' ? <ProductComparePhoneBar /> : kind === 'laptop' ? <ProductCompareLaptopBar /> : <ProductCompareTabletBar />}
-      <ProductFilter visible={filterVisible} brands={brands} selectedBrands={selectedBrands} selectedRam={selectedRam} selectedStorage={selectedStorage} maxPrice={maxPrice} onToggleBrand={(value) => toggle(selectedBrands, value, setSelectedBrands)} onToggleRam={(value) => toggle(selectedRam, value, setSelectedRam)} onToggleStorage={(value) => toggle(selectedStorage, value, setSelectedStorage)} onPrice={setMaxPrice} onClear={() => { setSelectedBrands([]); setSelectedRam([]); setSelectedStorage([]); setMaxPrice(PRICE_MAX); }} onClose={() => setFilterVisible(false)} onApply={applyFilter} />
     </View>
   );
 }

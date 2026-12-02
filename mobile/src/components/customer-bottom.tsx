@@ -244,8 +244,15 @@ function BottomItem({
           ) : null}
         </Svg>
         {count > 0 ? (
-          <View className="absolute -right-3 -top-2 min-h-5 min-w-5 items-center justify-center rounded-full border-2 border-white bg-[#168b87] px-1">
-            <Text className="text-[10px] font-bold text-white">
+          <View
+            className="absolute -top-2 min-h-5 justify-center rounded-full border-2 border-white bg-[#168b87]"
+            style={{ left: 16, width: count > 99 ? 38 : count >= 10 ? 30 : 22 }}
+          >
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              className="text-center text-[10px] font-bold text-white"
+            >
               {count > 99 ? '99+' : count}
             </Text>
           </View>
