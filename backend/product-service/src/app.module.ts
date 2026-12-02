@@ -20,6 +20,7 @@ import { GetProductPriceModule } from './ai_session/get_product_price/get_produc
 // ADMIN-SESSION
 import { CategoryAdminModule } from './admin_session/category/category.module';
 import { ProductListAdminModule } from './admin_session/product_list/product_list.module';
+import { BrandAdminModule } from './admin_session/brand/brand.module';
 
 @Module({
   imports: [
@@ -57,6 +58,7 @@ import { ProductListAdminModule } from './admin_session/product_list/product_lis
 
     // ADMIN-SESSION
     CategoryAdminModule,
+    BrandAdminModule,
     ProductListAdminModule,
 
 
