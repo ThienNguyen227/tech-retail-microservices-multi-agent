@@ -21,6 +21,9 @@ import {
   Boxes,
   Store,
   Tags,
+  Package,
+  FolderTree,
+  Tag,
 } from "lucide-react";
 
 const menuItems = [
@@ -62,14 +65,21 @@ const menuItems = [
     icon: UserRound,
   },
   {
-    title: "Quản lý bảo hành",
-    href: "/admin/manage-warranty",
-    icon: FileText,
-  },
-  {
-    title: "Quản lý đơn hàng",
-    href: "/admin/manage-order",
-    icon: ShoppingBag,
+    title: "Quản lý sản phẩm",
+    href: "/admin/manage-product",
+    icon: Package,
+    children: [
+      {
+        title: "Quản lý danh mục sản phẩm",
+        href: "/admin/manage-product/category",
+        icon: FolderTree,
+      },
+      {
+        title: "Quản lý thương hiệu sản phẩm",
+        href: "/admin/manage-product/brand",
+        icon: Tag,
+      },
+    ],
   },
   {
     title: "Quản lý kho hàng",
@@ -89,9 +99,19 @@ const menuItems = [
     ],
   },
   {
+    title: "Quản lý đơn hàng",
+    href: "/admin/manage-order",
+    icon: ShoppingBag,
+  },
+  {
     title: "Quản lý khuyến mãi",
     href: "/admin/manage-promotion",
     icon: Tags,
+  },
+  {
+    title: "Quản lý bảo hành",
+    href: "/admin/manage-warranty",
+    icon: FileText,
   },
 ];
 
