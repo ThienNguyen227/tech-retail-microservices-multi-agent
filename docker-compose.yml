@@ -171,8 +171,10 @@ services:
     environment:
       DATABASE_URL: "mongodb://root:password@mongodb:27017/product_service?authSource=admin"
       BRAND_UPLOAD_DIR: /app/public/brand
+      PRODUCT_UPLOAD_DIR: /app/public/product
     volumes:
       - ./frontend/public/brand:/app/public/brand
+      - ./frontend/public/product:/app/public/product
     depends_on:
       mongodb:
         condition: service_healthy
@@ -388,6 +390,7 @@ services:
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./frontend/public/brand:/var/www/uploads/brand:ro
+      - ./frontend/public/product:/var/www/uploads/product:ro
     
 volumes:
   mongodb_data:

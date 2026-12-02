@@ -22,6 +22,7 @@ import { CategoryAdminModule } from './admin_session/category/category.module';
 import { ProductListAdminModule } from './admin_session/product_list/product_list.module';
 import { BrandAdminModule } from './admin_session/brand/brand.module';
 import { ProductDetailAdminModule } from './admin_session/product_detail/product_detail.module';
+import { ProductUpdateAdminModule } from './admin_session/product_update/product_update.module';
 
 @Module({
   imports: [
@@ -62,6 +63,7 @@ import { ProductDetailAdminModule } from './admin_session/product_detail/product
     BrandAdminModule,
     ProductListAdminModule,
     ProductDetailAdminModule,
+    ProductUpdateAdminModule,
 
 
   ],
