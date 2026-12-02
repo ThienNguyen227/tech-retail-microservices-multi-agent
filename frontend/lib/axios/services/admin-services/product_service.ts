@@ -90,4 +90,92 @@ export const adminProductService = {
 
     return response.data;
   },
+
+  // ======================================== BRAND MODULE ======================================== //
+
+  // 1. (GET) BRAND-LIST
+  async getBrandList(
+    search?: string,
+    categoryId?: string,
+  ) {
+    const response = await adminAxios.get(
+      `${PRODUCT_SERVICE_URL}/brand-list`,
+      {
+        params: {
+          ...(search?.trim() && { search: search.trim() }),
+          ...(categoryId && { categoryId }),
+        },
+      },
+    );
+
+    return response.data;
+  },
+
+  // 2. (POST) CREATE BRAND
+  async createBrand(payload: {
+    id: string;
+    name: string;
+    slug: string;
+    image: string;
+    categoryId: string[];
+  }) {
+    const response = await adminAxios.post(
+      `${PRODUCT_SERVICE_URL}/brand`,
+      payload,
+    );
+
+    return response.data;
+  },
+
+  // 3. (PATCH) UPDATE BRAND
+  async updateBrand(
+    brandId: string,
+    payload: {
+      name?: string;
+      slug?: string;
+      image?: string;
+      categoryId?: string[];
+    },
+  ) {
+    const response = await adminAxios.patch(
+      `${PRODUCT_SERVICE_URL}/brand/${encodeURIComponent(brandId)}`,
+      payload,
+    );
+
+    return response.data;
+  },
+
+  // 4. (DELETE) DELETE BRAND
+  async deleteBrand(brandId: string) {
+    const response = await adminAxios.delete(
+      `${PRODUCT_SERVICE_URL}/brand/${encodeURIComponent(brandId)}`,
+    );
+
+    return response.data;
+  },
+
+  // 5. (POST) UPLOAD BRAND IMAGE
+  async uploadBrandImage(
+    file: File,
+    mode: "create" | "update",
+  ) {
+    const formData = new FormData();
+
+    formData.append("file", file);
+
+    const response = await adminAxios.post(
+      `${PRODUCT_SERVICE_URL}/brand/image`,
+      formData,
+      {
+        params: {
+          mode,
+        },
+        headers: {
+          "Content-Type": "multipart/form-data",
+        },
+      },
+    );
+
+    return response.data;
+  },
 };
