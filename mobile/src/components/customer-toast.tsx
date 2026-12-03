@@ -1,4 +1,4 @@
-import { usePathname } from 'expo-router';
+import { useNavigationContainerRef, useRoute } from 'expo-router';
 import {
   AlertCircle,
   CheckCircle2,
@@ -11,6 +11,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
   type ReactNode,
 } from 'react';
@@ -25,42 +26,63 @@ export type CustomerNotice = {
   persistent?: boolean;
 };
 
-const ShowToast = createContext<((notice: CustomerNotice) => void) | null>(
-  null,
-);
+const ShowToast = createContext<
+  ((routeKey: string, notice: CustomerNotice) => void) | null
+>(null);
 const CurrentToast = createContext<{
   notice: CustomerNotice;
   close: () => void;
 } | null>(null);
 
+function getFocusedRouteKey(
+  navigation: ReturnType<typeof useNavigationContainerRef>,
+) {
+  if (!navigation.isReady()) return;
+  const route = navigation.getCurrentRoute() as { key: string } | undefined;
+  return route?.key;
+}
+
 export function CustomerToastProvider({ children }: { children: ReactNode }) {
-  const pathname = usePathname();
+  const navigation = useNavigationContainerRef();
   const [entry, setEntry] = useState<{
-    pathname: string;
+    routeKey: string;
     notice: CustomerNotice;
   } | null>(null);
   const show = useCallback(
-    (notice: CustomerNotice) => setEntry({ pathname, notice }),
-    [pathname],
+    (routeKey: string, notice: CustomerNotice) => {
+      if (getFocusedRouteKey(navigation) === routeKey) {
+        setEntry({ routeKey, notice });
+      }
+    },
+    [navigation],
   );
-  const notice = entry?.pathname === pathname ? entry.notice : null;
   const close = useCallback(() => setEntry(null), []);
+  const currentToast = useMemo(
+    () => (entry ? { notice: entry.notice, close } : null),
+    [entry, close],
+  );
 
-  if (entry && entry.pathname !== pathname) setEntry(null);
+  useEffect(() => {
+    // Xóa toast khi rời màn hình mà không phát lại hàm show qua context.
+    return navigation.addListener('state', () => {
+      const routeKey = getFocusedRouteKey(navigation);
+      setEntry((current) => (current?.routeKey === routeKey ? current : null));
+    });
+  }, [navigation]);
 
   useEffect(() => {
     if (!entry) return;
     if (entry.notice.persistent) return;
     const timer = setTimeout(
-      close,
+      () => setEntry((current) => (current === entry ? null : current)),
       entry.notice.kind === 'success' ? 5000 : 8000,
     );
     return () => clearTimeout(timer);
-  }, [entry, close]);
+  }, [entry]);
 
   return (
     <ShowToast.Provider value={show}>
-      <CurrentToast.Provider value={notice ? { notice, close } : null}>
+      <CurrentToast.Provider value={currentToast}>
         {children}
         <CustomerToast />
       </CurrentToast.Provider>
@@ -70,8 +92,14 @@ export function CustomerToastProvider({ children }: { children: ReactNode }) {
 
 export function useCustomerToast() {
   const show = useContext(ShowToast);
-  if (!show) throw new Error('Thiếu CustomerToastProvider.');
-  return show;
+  const { key } = useRoute();
+  return useCallback(
+    (notice: CustomerNotice) => {
+      if (!show) throw new Error('Thiếu CustomerToastProvider.');
+      show(key, notice);
+    },
+    [show, key],
+  );
 }
 
 // Modal native có lớp hiển thị riêng, nên đặt thêm CustomerToast trong modal.

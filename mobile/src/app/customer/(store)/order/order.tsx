@@ -18,6 +18,7 @@ import {
   ChevronLeft,
   Tag,
   TicketPercent,
+  RefreshCw,
 } from 'lucide-react-native';
 import { StoreScrollView } from '@/components/store-scroll-to-top';
 import { useCallback, useRef, useState } from 'react';
@@ -283,30 +284,63 @@ async function readPaymentAttempts(
 }
 
 function isUncertainRequest(error: unknown) {
-  if (!isAxiosError(error)) return false;
+  if (!isAxiosError(error)) return true;
   const status = error.response?.status;
-  return status === undefined || status === 408 || status >= 500;
+  return status == null || status === 408 || status >= 500;
 }
 
-function getErrorMessage(error: unknown, fallback: string): string {
-  if (!isAxiosError(error))
-    return error instanceof Error ? error.message : fallback;
-  const message = error.response?.data?.message;
-  if (Array.isArray(message)) {
-    const details = message
-      .filter((item): item is string => typeof item === 'string')
-      .join('\n');
-    if (details) return details;
+function getErrorMessage(
+  error: unknown,
+  fallback: string,
+  service: 'Order Service' | 'Payment Service' = 'Order Service',
+): string {
+  const prefix = `${service}: `;
+  const timeout = 'Quá thời gian chờ phản hồi. Vui lòng thử lại sau.';
+  const unavailable = 'Không thể kết nối đến dịch vụ. Vui lòng thử lại sau.';
+  if (!isAxiosError(error)) {
+    const message = error instanceof Error ? error.message.trim() : '';
+    if (/timeout|timed out/i.test(message)) return prefix + timeout;
+    if (/network error|failed to fetch|load failed|econnrefused/i.test(message))
+      return prefix + unavailable;
+    return prefix + (message || fallback);
   }
+
+  const status = error.response?.status;
   if (
-    typeof message === 'string' &&
-    message.trim() &&
-    !message.trim().startsWith('<')
+    status === 408 ||
+    status === 504 ||
+    ['ECONNABORTED', 'ETIMEDOUT'].includes(error.code ?? '')
   )
-    return message;
-  return error.response
-    ? fallback
-    : 'Chưa nhận được phản hồi từ máy chủ. Vui lòng kiểm tra kết nối.';
+    return prefix + timeout;
+  if (status == null || status === 502 || status === 503)
+    return prefix + unavailable;
+  if (status === 401)
+    return prefix + 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.';
+  if (status === 403)
+    return prefix + 'Bạn không có quyền thực hiện thao tác này.';
+  if (status === 429)
+    return prefix + 'Có quá nhiều yêu cầu. Vui lòng thử lại sau ít phút.';
+  if (status >= 500)
+    return prefix + 'Hệ thống gặp lỗi khi xử lý yêu cầu. Vui lòng thử lại sau.';
+
+  const message: unknown = error.response?.data?.message;
+  const details = (Array.isArray(message) ? message : [message])
+    .filter(
+      (item): item is string =>
+        typeof item === 'string' &&
+        Boolean(item.trim()) &&
+        !/<\/?[a-z!][^>]*>/i.test(item),
+    )
+    .map((item) => item.trim())
+    .join('\n');
+  if (details) return prefix + details;
+  if (status === 400 || status === 422)
+    return prefix + 'Dữ liệu yêu cầu không hợp lệ.';
+  if (status === 404)
+    return prefix + 'Không tìm thấy dữ liệu hoặc đường dẫn API.';
+  if (status === 409)
+    return prefix + 'Dữ liệu đã thay đổi. Vui lòng kiểm tra lại.';
+  return prefix + fallback;
 }
 
 const canPay = (order: Order) =>
@@ -458,6 +492,7 @@ export default function OrdersPage() {
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [cancelTarget, setCancelTarget] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
+  const [hasLoadedOrders, setHasLoadedOrders] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [cancelLoading, setCancelLoading] = useState(false);
   const [paymentLoading, setPaymentLoading] = useState<number | null>(null);
@@ -496,6 +531,7 @@ export default function OrdersPage() {
         if (owner.current !== userId) {
           owner.current = userId;
           setOrders([]);
+          setHasLoadedOrders(false);
           setSelectedOrder(null);
           setCancelTarget(null);
           setAttempts([]);
@@ -505,34 +541,49 @@ export default function OrdersPage() {
         let listVersion = 0;
         const loadList = async (): Promise<Order[]> => {
           const version = ++listVersion;
-          const list: Order[] = await customerOrderService.getOrderList(signal);
-          if (
-            !Array.isArray(list) ||
-            list.some((item) => !Array.isArray(item?.order_item))
-          ) {
-            throw new Error('Dữ liệu danh sách đơn hàng không hợp lệ.');
+          if (version > 1 && !signal.aborted) setRefreshing(true);
+          try {
+            const list: Order[] = await customerOrderService.getOrderList(signal);
+            if (
+              !Array.isArray(list) ||
+              list.some((item) => !Array.isArray(item?.order_item))
+            ) {
+              throw new Error('Dữ liệu danh sách đơn hàng không hợp lệ.');
+            }
+            if (!signal.aborted && version === listVersion) {
+              setError('');
+              setHasLoadedOrders(true);
+              setOrders(list);
+              setSelectedOrder((current) =>
+                current
+                  ? (list.find((o) => o.order_id === current.order_id) ?? null)
+                  : null,
+              );
+              setCancelTarget((current) =>
+                current
+                  ? (list.find((o) => o.order_id === current.order_id) ?? null)
+                  : null,
+              );
+            }
+            return list;
+          } catch (err) {
+            if (!signal.aborted && version === listVersion) {
+              setError(getErrorMessage(err, 'Không thể tải danh sách đơn hàng.'));
+            }
+            throw err;
+          } finally {
+            if (version > 1 && !signal.aborted && version === listVersion) {
+              setRefreshing(false);
+            }
           }
-          if (!signal.aborted && version === listVersion) {
-            setError('');
-            setOrders(list);
-            setSelectedOrder((current) =>
-              current
-                ? (list.find((o) => o.order_id === current.order_id) ?? null)
-                : null,
-            );
-          }
-          return list;
         };
-        const [history, ordersResult] = await Promise.allSettled([
+        const [history] = await Promise.allSettled([
           readPaymentAttempts(userId),
           loadList(),
         ]);
         if (signal.aborted) return;
         if (history.status === 'rejected') throw history.reason;
         const stored = history.value;
-        if (ordersResult.status === 'rejected') {
-          setError(getErrorMessage(ordersResult.reason, 'Không thể tải danh sách đơn hàng.'));
-        }
         setAttempts(stored);
         setChecking(stored.map((a) => a.transactionCode));
         setLoading(false);
@@ -688,7 +739,7 @@ export default function OrdersPage() {
           ? 'Chưa thể xác nhận yêu cầu thanh toán'
           : 'Không thể mở thanh toán',
         message:
-          getErrorMessage(err, 'Vui lòng thử lại sau.') +
+          getErrorMessage(err, 'Vui lòng thử lại sau.', 'Payment Service') +
           (uncertain
             ? ' Hãy kiểm tra đơn hàng trước khi thử thanh toán lại.'
             : ''),
@@ -769,6 +820,7 @@ export default function OrdersPage() {
   const canCancel = (order: Order) =>
     !error &&
     !refreshing &&
+    paymentLoading === null &&
     !attempts.some((item) => item.orderId === order.order_id) &&
     order.order_order_processing_status_id === 1 &&
     order.order_order_payment_status_id === 1;
@@ -785,6 +837,8 @@ export default function OrdersPage() {
     // Bỏ qua response tải danh sách cũ đang chạy trước thao tác hủy.
     checkRequest.current?.abort();
     setRefreshing(false);
+    setChecking([]);
+    let refreshAfterCancel = false;
     try {
       setCancelLoading(true);
       const { userId } = await getStoredUser();
@@ -796,6 +850,7 @@ export default function OrdersPage() {
       if (!focused.current || userId !== String(cancelTarget.order_user_id))
         return;
       if (stored.some((item) => item.orderId === cancelTarget.order_id)) {
+        refreshAfterCancel = true;
         setCancelTarget(null);
         showToast({
           kind: 'warning',
@@ -807,6 +862,7 @@ export default function OrdersPage() {
       const response = await customerOrderService.cancelOrder(
         cancelTarget.order_id,
       );
+      refreshAfterCancel = true;
       DeviceEventEmitter.emit('order-updated');
       DeviceEventEmitter.emit('warranty-updated');
       const canceledOrderId = cancelTarget.order_id;
@@ -829,24 +885,35 @@ export default function OrdersPage() {
         message: response?.message || `Đã hủy đơn #${cancelTarget.order_code}.`,
       });
     } catch (err) {
+      const uncertain = isUncertainRequest(err);
+      const message = getErrorMessage(err, 'Vui lòng thử lại.');
+      if (uncertain) {
+        setError(message);
+        setCancelTarget(null);
+      }
       showToast({
         kind: 'error',
-        title: 'Không thể xác nhận hủy đơn',
-        message: getErrorMessage(err, 'Vui lòng thử lại.'),
-        action: {
-          label: 'Kiểm tra đơn hàng',
-          onPress: () => {
-            setCancelTarget(null);
-            void refreshOrders();
-          },
-        },
+        title: uncertain
+          ? 'Chưa thể xác nhận kết quả hủy đơn'
+          : 'Không thể hủy đơn hàng',
+        message: uncertain
+          ? `${message} Vui lòng tải lại danh sách để kiểm tra trạng thái trước khi hủy lại.`
+          : message,
+        persistent: uncertain,
+        action: uncertain
+          ? { label: 'Kiểm tra đơn hàng', onPress: () => void refreshOrders() }
+          : undefined,
       });
     } finally {
       actionLock.current = false;
       setCancelLoading(false);
-      if (focused.current) void refreshOrders();
+      if (refreshAfterCancel && focused.current) void refreshOrders();
     }
   };
+
+  const refreshDisabled =
+    refreshing || cancelLoading || paymentLoading !== null;
+  const showingPreviousOrders = Boolean(error && hasLoadedOrders);
 
   // ==========================================
   // LOADING
@@ -874,7 +941,7 @@ export default function OrdersPage() {
           <RefreshControl
             refreshing={refreshing}
             onRefresh={() => {
-              if (!actionLock.current) void refreshOrders();
+              if (!refreshDisabled) void refreshOrders();
             }}
             tintColor="#0f766e"
           />
@@ -899,26 +966,78 @@ export default function OrdersPage() {
           <Text className="mt-2 text-sm text-slate-500">
             Theo dõi trạng thái và quản lý các đơn hàng của bạn.
           </Text>
-          <View className="mt-4 rounded-xl border border-teal-100 bg-white p-4">
-            <Text className="text-sm text-slate-500">
-              Tổng số đơn hàng:{' '}
-              <Text className="font-bold text-teal-700">{orders.length}</Text>
-            </Text>
+          <View className="mt-4 flex-row flex-wrap items-center gap-2">
+            <View className="min-h-11 flex-1 justify-center rounded-xl border border-teal-100 bg-white px-3 py-2">
+              <Text className="text-sm text-slate-500">
+                {showingPreviousOrders
+                  ? 'Số đơn lần tải trước: '
+                  : 'Tổng số đơn hàng: '}
+                <Text className="font-bold text-teal-700">
+                  {hasLoadedOrders ? orders.length : 'Chưa xác định'}
+                </Text>
+              </Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              disabled={refreshDisabled}
+              onPress={() => void refreshOrders()}
+              className={`min-h-11 flex-row items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 ${refreshDisabled ? 'opacity-60' : ''}`}
+            >
+              {refreshing ? (
+                <ActivityIndicator size="small" color="#0f766e" />
+              ) : (
+                <RefreshCw size={16} color="#0f766e" />
+              )}
+              <Text className="font-semibold text-teal-700">
+                {refreshing ? 'Đang tải…' : 'Làm mới'}
+              </Text>
+            </Pressable>
           </View>
         </View>
 
         {!!error && (
-          <View className="mb-4 rounded-xl border border-red-100 bg-red-50 p-4">
-            <Text accessibilityRole="alert" className="text-sm text-red-700">
+          <View className="mb-4 gap-3 rounded-2xl border border-amber-200 bg-white p-4">
+            <View className="flex-row items-center gap-2">
+              <AlertTriangle size={20} color="#b45309" />
+              <Text
+                accessibilityRole="header"
+                className="flex-1 font-bold text-slate-800"
+              >
+                {showingPreviousOrders
+                  ? 'Không thể cập nhật danh sách đơn hàng'
+                  : 'Không thể tải đơn hàng'}
+              </Text>
+            </View>
+            <Text className="text-sm leading-5 text-slate-600">
+              {showingPreviousOrders
+                ? 'Đang hiển thị dữ liệu lần tải trước. Hãy tải lại trước khi thanh toán mới hoặc hủy đơn.'
+                : 'Số đơn hàng sẽ hiển thị sau khi hệ thống tải được dữ liệu.'}
+            </Text>
+            <Text
+              accessibilityRole="alert"
+              className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900"
+            >
               {error}
             </Text>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => void refreshOrders()}
-              className="min-h-11 justify-center"
-            >
-              <Text className="font-semibold text-red-700">Thử lại</Text>
-            </Pressable>
+            <View className="flex-row flex-wrap gap-2">
+              <Pressable
+                accessibilityRole="button"
+                disabled={refreshDisabled}
+                onPress={() => void refreshOrders()}
+                className={`min-h-11 justify-center rounded-xl bg-teal-700 px-3 ${refreshDisabled ? 'opacity-60' : ''}`}
+              >
+                <Text className="font-semibold text-white">
+                  {refreshing ? 'Đang thử lại…' : 'Thử tải lại'}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => router.replace('/customer/home')}
+                className="min-h-11 justify-center rounded-xl border border-slate-200 px-3"
+              >
+                <Text className="font-semibold text-slate-700">Về trang chủ</Text>
+              </Pressable>
+            </View>
           </View>
         )}
         {!error && orders.length === 0 && (
@@ -1196,9 +1315,9 @@ export default function OrdersPage() {
                   </Text>
                   <Pressable
                     accessibilityRole="button"
-                    disabled={cancelLoading}
+                    disabled={cancelLoading || !canCancel(cancelTarget)}
                     onPress={handleCancelOrder}
-                    className={`mt-5 min-h-12 items-center justify-center rounded-xl bg-rose-600 p-3 ${cancelLoading ? 'opacity-60' : ''}`}
+                    className={`mt-5 min-h-12 items-center justify-center rounded-xl bg-rose-600 p-3 ${cancelLoading || !canCancel(cancelTarget) ? 'opacity-60' : ''}`}
                   >
                     <Text className="font-semibold text-white">
                       {cancelLoading ? 'Đang hủy...' : 'Xác nhận hủy'}
