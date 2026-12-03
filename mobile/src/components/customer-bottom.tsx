@@ -30,92 +30,90 @@ export default function CustomerBottom({
   // CART + ORDER + WARRANTY COUNT
   useEffect(() => {
     let active = true;
-    let cartRequest = 0;
-    let orderRequest = 0;
-    let warrantyRequest = 0;
+    let pendingUser: ReturnType<typeof getStoredUser> | null = null;
+    const requestVersion = { cart: 0, order: 0, warranty: 0 };
+    type Badge = keyof typeof requestVersion;
 
-    async function fetchCartCount() {
-      const request = ++cartRequest;
+    const badges = {
+      cart: {
+        async fetch() {
+          const data = await customerCartService.getCart();
+          const cart = data.cart ?? data;
+          return (cart.items ?? []).reduce(
+            (sum: number, item: { quantity?: number }) =>
+              sum + (item.quantity ?? 0),
+            0,
+          );
+        },
+        update: setCartCount,
+        label: 'giỏ hàng',
+      },
+      order: {
+        async fetch() {
+          const data = await customerOrderService.getOrderList();
+          return Array.isArray(data) ? data.length : 0;
+        },
+        update: setOrderCount,
+        label: 'đơn hàng',
+      },
+      warranty: {
+        async fetch() {
+          const data = await customerCustomerService.getWarranty();
+          return data.total ?? 0;
+        },
+        update: setWarrantyCount,
+        label: 'bảo hành',
+      },
+    };
+
+    async function refreshCounts(...targets: Badge[]) {
+      const requests = targets.map((badge) => ({
+        badge,
+        version: ++requestVersion[badge],
+      }));
+
       try {
-        const { userId } = await getStoredUser();
-        if (!active || request !== cartRequest) return;
-        if (!userId) {
-          setCartCount(0);
-          return;
-        }
-
-        const data = await customerCartService.getCart();
-        const cartData = data.cart ?? data;
-        const totalItems = (cartData.items || []).reduce(
-          (sum: number, item: { quantity?: number }) =>
-            sum + (item.quantity || 0),
-          0,
+        // Đặt hàng có thể phát cả ba sự kiện cập nhật cùng lúc.
+        pendingUser ??= getStoredUser().finally(() => {
+          pendingUser = null;
+        });
+        const { userId } = await pendingUser;
+        await Promise.all(
+          requests.map(async ({ badge, version }) => {
+            const isCurrent = () => active && version === requestVersion[badge];
+            if (!isCurrent()) return;
+            const { fetch, update, label } = badges[badge];
+            try {
+              const count = userId ? await fetch() : 0;
+              if (isCurrent()) update(count);
+            } catch (error) {
+              if (isCurrent()) {
+                console.warn(`Lỗi lấy số lượng ${label}:`, error);
+              }
+            }
+          }),
         );
-        if (active && request === cartRequest) setCartCount(totalItems);
       } catch (error) {
-        console.warn('Lỗi lấy số lượng giỏ hàng:', error);
+        if (active) console.warn('Lỗi đọc phiên để cập nhật badge:', error);
       }
     }
 
-    async function fetchOrderCount() {
-      const request = ++orderRequest;
-      try {
-        const { userId } = await getStoredUser();
-        if (!active || request !== orderRequest) return;
-        if (!userId) {
-          setOrderCount(0);
-          return;
-        }
-
-        const data = await customerOrderService.getOrderList();
-        if (active && request === orderRequest) {
-          setOrderCount(Array.isArray(data) ? data.length : 0);
-        }
-      } catch (error) {
-        console.warn('Lỗi lấy số lượng đơn hàng:', error);
-      }
-    }
-
-    async function fetchWarrantyCount() {
-      const request = ++warrantyRequest;
-      try {
-        const { userId } = await getStoredUser();
-        if (!active || request !== warrantyRequest) return;
-        if (!userId) {
-          setWarrantyCount(0);
-          return;
-        }
-
-        const data = await customerCustomerService.getWarranty();
-        if (active && request === warrantyRequest)
-          setWarrantyCount(data.total ?? 0);
-      } catch (error) {
-        console.warn('Lỗi lấy số lượng bảo hành:', error);
-      }
-    }
-
-    void fetchCartCount();
-    void fetchOrderCount();
-    void fetchWarrantyCount();
+    void refreshCounts('cart', 'order', 'warranty');
 
     const cartSubscription = DeviceEventEmitter.addListener(
       'cart-updated',
-      fetchCartCount,
+      () => void refreshCounts('cart'),
     );
     const orderSubscription = DeviceEventEmitter.addListener(
       'order-updated',
-      fetchOrderCount,
+      () => void refreshCounts('order'),
     );
     const warrantySubscription = DeviceEventEmitter.addListener(
       'warranty-updated',
-      fetchWarrantyCount,
+      () => void refreshCounts('warranty'),
     );
     const appSubscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active') {
-        void fetchCartCount();
-        void fetchOrderCount();
-        void fetchWarrantyCount();
-      }
+      if (state === 'active') void refreshCounts('cart', 'order', 'warranty');
     });
 
     return () => {

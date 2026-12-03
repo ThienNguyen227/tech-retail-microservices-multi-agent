@@ -16,13 +16,15 @@ import {
   Plus,
   CircleDot,
   Circle,
+  AlertTriangle,
+  CheckCircle2,
+  RefreshCw,
 } from 'lucide-react-native';
 import { StoreScrollView } from '@/components/store-scroll-to-top';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
 import {
   ActivityIndicator,
-  Alert,
   Image,
   KeyboardAvoidingView,
   Modal,
@@ -44,19 +46,6 @@ import { customerCartService } from '@/lib/axios/services/customer-services/cart
 import { customerBranchService } from '@/lib/axios/services/customer-services/branch_service';
 import { customerPromotionService } from '@/lib/axios/services/customer-services/promotion_service';
 import { customerOrderService } from '@/lib/axios/services/customer-services/order_service';
-
-const confirmAction = (message: string) =>
-  new Promise<boolean>((resolve) => {
-    Alert.alert(
-      'Xác nhận',
-      message,
-      [
-        { text: 'Hủy', style: 'cancel', onPress: () => resolve(false) },
-        { text: 'Xóa', style: 'destructive', onPress: () => resolve(true) },
-      ],
-      { cancelable: true, onDismiss: () => resolve(false) },
-    );
-  });
 
 const imageUrl = (image: string, attempt = 0) => {
   if (/^https?:\/\//.test(image)) return image;
@@ -174,6 +163,8 @@ type ItemPricing = {
   promotion: DirectPromotion | null;
 };
 
+type CartConfirmation = { kind: 'remove'; sku: string } | { kind: 'clear' };
+
 const PAYMENT_METHODS = [
   {
     code: 'COD',
@@ -216,13 +207,14 @@ const toNumber = (value: unknown) => {
 function calculatePromotionDiscount(
   promotion: DirectPromotion,
   subtotal: number,
+  quantity: number,
 ) {
   const minOrderValue = toNumber(promotion.minOrderValue);
 
   if (subtotal < minOrderValue) return 0;
 
   if (promotion.discountType === 'FIXED_AMOUNT') {
-    return Math.min(toNumber(promotion.discountValue), subtotal);
+    return Math.min(toNumber(promotion.discountValue) * quantity, subtotal);
   }
 
   const discount = subtotal * (toNumber(promotion.discountValue) / 100);
@@ -236,30 +228,92 @@ function calculatePromotionDiscount(
 }
 
 function isUncertainRequest(error: unknown) {
-  if (!isAxiosError(error)) return false;
-  const status = error.response?.status;
+  const status = isAxiosError(error) ? error.response?.status : undefined;
   return status === undefined || status === 408 || status >= 500;
 }
 
-function getErrorMessage(error: unknown, fallback: string): string {
-  if (!isAxiosError(error))
-    return error instanceof Error ? error.message : fallback;
-  const message = error.response?.data?.message;
-  if (Array.isArray(message)) {
-    const details = message
-      .filter((item): item is string => typeof item === 'string')
-      .join('\n');
-    if (details) return details;
+type CartServiceName = 'Cart Service' | 'Customer Service' | 'Branch Service' | 'Promotion Service' | 'Order Service';
+
+const PROMOTION_WAIT_MS = 5000;
+
+async function withPromotionDeadline<T>(request: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      request,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(Object.assign(new Error('Promotion request timeout'), { code: 'ETIMEDOUT' }));
+        }, PROMOTION_WAIT_MS);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
-  if (
-    typeof message === 'string' &&
-    message.trim() &&
-    !message.trim().startsWith('<')
-  )
-    return message;
-  return error.response
-    ? fallback
-    : 'Chưa nhận được phản hồi từ máy chủ. Vui lòng kiểm tra kết nối.';
+}
+
+function getErrorMessage(error: unknown, service: CartServiceName, fallback: string): string {
+  const response = isAxiosError(error) ? error.response : undefined;
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+  const status = response?.status;
+  const raw = response?.data;
+  const message = typeof raw === 'string' ? raw : raw?.message;
+  const clean = (text: unknown) => {
+    if (typeof text !== 'string') return '';
+    const trimmed = text.trim();
+    const technical = /<\/?[a-z!][^>]*>|network error|failed to fetch|load failed|request failed with status code|bad gateway|gateway time.?out|service unavailable|internal server error|econnrefused|econnreset|enotfound|^timeout/i;
+    return technical.test(trimmed) ? '' : trimmed;
+  };
+  const details = Array.isArray(message) ? message.map(clean).filter(Boolean).join('\n') : clean(message);
+
+  if (code === 'ETIMEDOUT' || code === 'ECONNABORTED' || status === 408 || status === 504)
+    return `${fallback} ${service} chưa phản hồi kịp. Vui lòng thử lại sau.`;
+  if (isAxiosError(error) && !status)
+    return `${fallback} Không thể kết nối đến ${service}. Vui lòng kiểm tra kết nối và thử lại.`;
+  if (status === 401) return `${fallback} Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.`;
+  if (status === 403) return `${fallback} Bạn không có quyền thực hiện thao tác này.`;
+  if (status === 429) return `${fallback} Có quá nhiều yêu cầu. Vui lòng thử lại sau ít phút.`;
+  if (status && status >= 500)
+    return `${fallback} ${service} chưa xử lý được yêu cầu (HTTP ${status}). ${details || 'Vui lòng thử lại sau.'}`;
+  if (details) return details;
+  if (status === 404) return `${fallback} Không tìm thấy dữ liệu từ ${service}.`;
+  if (status === 409) return `${fallback} Dữ liệu đã thay đổi. Vui lòng kiểm tra lại.`;
+  return (error instanceof Error && clean(error.message)) || fallback;
+}
+
+function readCart(response: unknown): Cart {
+  const cart = response && typeof response === 'object' && 'cart' in response
+    ? response.cart : response;
+  if (!cart || typeof cart !== 'object' || !('items' in cart) || !Array.isArray(cart.items)) {
+    throw new Error('Dữ liệu giỏ hàng trả về không hợp lệ.');
+  }
+  return cart as Cart;
+}
+
+function ServiceErrorPanel({
+  title, message, onRetry, retrying = false,
+}: {
+  title: string;
+  message: string;
+  onRetry: () => void;
+  retrying?: boolean;
+}) {
+  return (
+    <View className="rounded-xl border border-amber-200 bg-amber-50 p-3">
+      <View className="flex-row items-center gap-2">
+        <AlertTriangle size={16} color="#b45309" />
+        <Text className="flex-1 font-semibold text-amber-900">{title}</Text>
+      </View>
+      <Text className="mt-1 text-sm text-amber-800" accessibilityLiveRegion="polite">
+        {message}
+      </Text>
+      <Pressable accessibilityRole="button" disabled={retrying} onPress={onRetry}
+        className="min-h-11 flex-row items-center gap-2 self-start">
+        <RefreshCw size={14} color="#168b87" />
+        <Text className="font-semibold text-[#168b87]">{retrying ? 'Đang thử lại…' : 'Thử lại'}</Text>
+      </Pressable>
+    </View>
+  );
 }
 
 export default function CartPage() {
@@ -269,7 +323,12 @@ export default function CartPage() {
   const viewOrders = () => router.push('/customer/order');
   const insets = useSafeAreaInsets();
   const retryCart = useRef<(isRefresh?: boolean) => void>(() => {});
+  const loadingCart = useRef(false);
   const mutationLock = useRef(false);
+  const reloadAfterMutation = useRef(false);
+  const customerRequest = useRef(0);
+  const promotionRequest = useRef(0);
+  const couponRequest = useRef(0);
   const [imageAttempts, setImageAttempts] = useState<Record<string, number>>(
     {},
   );
@@ -278,9 +337,11 @@ export default function CartPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
+  const [cartSyncError, setCartSyncError] = useState('');
   const [deletingSku, setDeletingSku] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
   const [updatingSkus, setUpdatingSkus] = useState<Set<string>>(new Set());
+  const [confirmation, setConfirmation] = useState<CartConfirmation | null>(null);
 
   const [directPromotions, setDirectPromotions] = useState<
     Record<string, DirectPromotion | null>
@@ -320,6 +381,8 @@ export default function CartPage() {
   const [checkingOut, setCheckingOut] = useState(false);
 
   const items = useMemo(() => cart?.items ?? [], [cart]);
+  const activeCoupon = promotionError || couponError ? null : selectedCoupon;
+  const priceLoading = promotionLoading || Boolean(activeCoupon && couponLoading);
 
   const itemPricing = useMemo<Record<string, ItemPricing>>(() => {
     const result: Record<string, ItemPricing> = {};
@@ -327,7 +390,7 @@ export default function CartPage() {
     for (const item of items) {
       const originalUnitPrice = toNumber(item.price);
       const originalSubtotal = originalUnitPrice * item.quantity;
-      const promotion = directPromotions[item.sku] ?? null;
+      const promotion = promotionError ? null : (directPromotions[item.sku] ?? null);
 
       let discount = 0;
       let discountedUnitPrice = originalUnitPrice;
@@ -340,7 +403,7 @@ export default function CartPage() {
           );
           discount = (originalUnitPrice - discountedUnitPrice) * item.quantity;
         } else {
-          discount = calculatePromotionDiscount(promotion, originalSubtotal);
+          discount = calculatePromotionDiscount(promotion, originalSubtotal, item.quantity);
           discountedUnitPrice =
             item.quantity > 0
               ? Math.max(0, originalUnitPrice - discount / item.quantity)
@@ -359,7 +422,7 @@ export default function CartPage() {
     }
 
     return result;
-  }, [items, directPromotions]);
+  }, [items, directPromotions, promotionError]);
 
   const subtotal = items.reduce(
     (sum, item) =>
@@ -395,13 +458,14 @@ export default function CartPage() {
     [subtotal],
   );
 
-  const couponDiscount = selectedCoupon
-    ? calculateCouponDiscount(selectedCoupon)
+  const couponDiscount = activeCoupon
+    ? calculateCouponDiscount(activeCoupon)
     : 0;
 
   const totalAmount = Math.max(0, subtotal - couponDiscount);
 
   const fetchCustomer = useCallback(async () => {
+    const request = ++customerRequest.current;
     try {
       setCustomerLoading(true);
       setCustomerError('');
@@ -415,8 +479,10 @@ export default function CartPage() {
         response?.data ??
         response;
 
-      if (!data) {
-        throw new Error('Không tìm thấy thông tin khách hàng');
+      if (request !== customerRequest.current) return;
+      if (!data || typeof data.customer_full_name !== 'string' ||
+          (data.addresses != null && !Array.isArray(data.addresses))) {
+        throw new Error('Thông tin khách hàng trả về không hợp lệ.');
       }
 
       setCustomer(data);
@@ -426,21 +492,30 @@ export default function CartPage() {
         data.addresses?.[0] ??
         null;
 
-      setSelectedAddress(defaultAddress);
-    } catch (err) {
-      setCustomerError(
-        err instanceof Error
-          ? err.message
-          : 'Đã xảy ra lỗi khi tải thông tin khách hàng',
+      setSelectedAddress((previous) =>
+        data.addresses?.find((address) => address.customer_address_id === previous?.customer_address_id) ?? defaultAddress,
       );
+      setDeliveryInfo((previous) => {
+        if (!previous) return null;
+        if (previous.type === 'PICKUP') return { ...previous, fullName: data.customer_full_name };
+        const address = data.addresses?.find((address) => address.customer_address_id === previous.addressId);
+        return address ? { ...previous, fullName: data.customer_full_name, address } : null;
+      });
+    } catch (err) {
+      if (request === customerRequest.current) {
+        setCustomerError(getErrorMessage(err, 'Customer Service', 'Không thể tải thông tin khách hàng.'));
+      }
     } finally {
-      setCustomerLoading(false);
+      if (request === customerRequest.current) setCustomerLoading(false);
     }
   }, []);
 
   const fetchDirectPromotions = useCallback(async (cartItems: CartItem[]) => {
+    const request = ++promotionRequest.current;
     if (cartItems.length === 0) {
       setDirectPromotions({});
+      setPromotionError('');
+      setPromotionLoading(false);
       return;
     }
 
@@ -448,7 +523,7 @@ export default function CartPage() {
     setPromotionError('');
 
     try {
-      const results = await Promise.all(
+      const results = await withPromotionDeadline(Promise.all(
         cartItems.map(async (item) => {
           try {
             const payload = await customerPromotionService.getDirectDiscount(
@@ -485,37 +560,45 @@ export default function CartPage() {
             throw err;
           }
         }),
-      );
+      ));
 
+      if (request !== promotionRequest.current) return;
       setDirectPromotions(Object.fromEntries(results));
     } catch (err) {
-      setPromotionError(
-        err instanceof Error
-          ? err.message
-          : 'Không thể tải khuyến mãi sản phẩm',
-      );
+      if (request !== promotionRequest.current) return;
+      couponRequest.current++;
+      setCouponLoading(false);
+      setDirectPromotions({});
+      setSelectedCoupon(null);
+      setCoupons([]);
+      setPromotionError(getErrorMessage(err, 'Promotion Service', 'Không thể kiểm tra khuyến mãi sản phẩm.'));
     } finally {
-      setPromotionLoading(false);
+      if (request === promotionRequest.current) setPromotionLoading(false);
     }
   }, []);
 
   const fetchCoupons = useCallback(async () => {
+    const request = ++couponRequest.current;
     try {
       setCouponLoading(true);
       setCouponError('');
 
-      const response = await customerPromotionService.getAllCoupons();
+      const response = await withPromotionDeadline(customerPromotionService.getAllCoupons());
       const data: Coupon[] = response?.coupons ?? response?.data ?? response;
 
+      if (request !== couponRequest.current) return;
+      if (!Array.isArray(data)) throw new Error('Danh sách mã giảm giá trả về không hợp lệ.');
       setCoupons(data);
+      setSelectedCoupon((previous) => previous
+        ? data.find((coupon) => coupon.couponId === previous.couponId) ?? null
+        : null);
     } catch (err) {
-      setCouponError(
-        err instanceof Error
-          ? err.message
-          : 'Đã xảy ra lỗi khi tải mã giảm giá',
-      );
+      if (request !== couponRequest.current) return;
+      setCoupons([]);
+      setSelectedCoupon(null);
+      setCouponError(getErrorMessage(err, 'Promotion Service', 'Không thể tải mã giảm giá.'));
     } finally {
-      setCouponLoading(false);
+      if (request === couponRequest.current) setCouponLoading(false);
     }
   }, []);
 
@@ -523,36 +606,54 @@ export default function CartPage() {
     useCallback(() => {
       let cancelled = false;
       setOrderPlaced(false);
+      couponRequest.current++;
+      setCouponLoading(false);
+      setCouponError('');
+      setCoupons([]);
+      setSelectedCoupon(null);
 
       const loadCart = async (isRefresh = false) => {
+        if (cancelled || loadingCart.current) return;
+        if (mutationLock.current) {
+          reloadAfterMutation.current = true;
+          return;
+        }
+        loadingCart.current = true;
         try {
           if (isRefresh) setRefreshing(true);
           else setLoading(true);
-          setError('');
           const { userId } = await getStoredUser();
+          if (cancelled) return;
           if (!userId) {
             router.replace('/customer/login');
             return;
           }
-          await fetchCustomer();
-
-          const response = await customerCartService.getCart();
-          const cartData = response.cart ?? response;
+          const cartData = readCart(await customerCartService.getCart());
 
           if (cancelled) return;
 
+          setError('');
+          setCartSyncError('');
           setCart(cartData);
-          await fetchDirectPromotions(cartData.items ?? []);
+          if (!cartData.items.length) setSelectedCoupon(null);
+          void fetchCustomer();
+          const promotions = fetchDirectPromotions(cartData.items);
+          if (isRefresh) {
+            DeviceEventEmitter.emit('cart-updated');
+            if (cartData.items.length) void fetchCoupons();
+            await promotions;
+          }
         } catch (err) {
           if (!cancelled) {
-            setError(
-              err instanceof Error
-                ? err.message
-                : 'Đã xảy ra lỗi khi tải dữ liệu',
-            );
+            const message = getErrorMessage(err, 'Cart Service', isRefresh
+              ? 'Không thể đồng bộ lại giỏ hàng.'
+              : 'Không thể tải giỏ hàng.');
+            if (isRefresh) setCartSyncError(message);
+            else setError(message);
           }
         } finally {
           if (!cancelled) {
+            loadingCart.current = false;
             setLoading(false);
             setRefreshing(false);
           }
@@ -566,8 +667,13 @@ export default function CartPage() {
 
       return () => {
         cancelled = true;
+        loadingCart.current = false;
+        reloadAfterMutation.current = false;
+        customerRequest.current++;
+        promotionRequest.current++;
+        couponRequest.current++;
       };
-    }, [router, fetchCustomer, fetchDirectPromotions]),
+    }, [router, fetchCustomer, fetchDirectPromotions, fetchCoupons]),
   );
 
   const fetchBranches = async () => {
@@ -576,13 +682,18 @@ export default function CartPage() {
       setBranchError('');
 
       const data = await customerBranchService.getBranchList('ACTIVE');
+      if (!Array.isArray(data)) throw new Error('Danh sách cửa hàng trả về không hợp lệ.');
       setBranches(data);
+      setSelectedBranch((previous) => previous
+        ? data.find((branch: Branch) => branch.branch_id === previous.branch_id) ?? null
+        : null);
+      setDeliveryInfo((previous) => {
+        if (previous?.type !== 'PICKUP') return previous;
+        const branch = data.find((branch: Branch) => branch.branch_id === previous.branch?.branch_id);
+        return branch?.address ? { ...previous, branch } : null;
+      });
     } catch (err) {
-      setBranchError(
-        err instanceof Error
-          ? err.message
-          : 'Đã xảy ra lỗi khi tải danh sách cửa hàng',
-      );
+      setBranchError(getErrorMessage(err, 'Branch Service', 'Không thể tải danh sách cửa hàng.'));
     } finally {
       setLoadingBranches(false);
     }
@@ -590,16 +701,17 @@ export default function CartPage() {
 
   const handleOpenDeliveryModal = () => {
     setIsDeliveryModalOpen(true);
-    if (branches.length === 0) void fetchBranches();
+    if (deliveryTab === 'PICKUP' && !loadingBranches && (!branches.length || branchError)) void fetchBranches();
+    if (!customerLoading && (!customer || customerError)) void fetchCustomer();
   };
 
   const handleChangeDeliveryTab = (tab: 'DELIVERY' | 'PICKUP') => {
     setDeliveryTab(tab);
-    if (tab === 'PICKUP' && branches.length === 0) void fetchBranches();
+    if (tab === 'PICKUP' && !loadingBranches && (!branches.length || branchError)) void fetchBranches();
   };
 
   const handleConfirmDelivery = () => {
-    if (!customer?.customer_full_name.trim()) {
+    if (customerLoading || customerError || !customer?.customer_full_name.trim()) {
       warn('Không tìm thấy tên người nhận.');
       return;
     }
@@ -623,7 +735,7 @@ export default function CartPage() {
   };
 
   const handleConfirmPickup = () => {
-    if (!customer?.customer_full_name.trim()) {
+    if (customerLoading || customerError || !customer?.customer_full_name.trim()) {
       warn('Không tìm thấy tên người nhận.');
       return;
     }
@@ -631,7 +743,7 @@ export default function CartPage() {
       warn('Vui lòng nhập số điện thoại.');
       return;
     }
-    if (!selectedBranch) {
+    if (loadingBranches || branchError || !selectedBranch) {
       warn('Vui lòng chọn cửa hàng nhận hàng.');
       return;
     }
@@ -650,20 +762,41 @@ export default function CartPage() {
   };
 
   const busy =
-    orderPlaced || checkingOut || clearing || deletingSku !== null || updatingSkus.size > 0;
+    orderPlaced || checkingOut || clearing || deletingSku !== null || updatingSkus.size > 0 || refreshing;
+  const cartEditDisabled = busy || Boolean(cartSyncError) || promotionLoading;
+  const couponDisabled = busy || promotionLoading || Boolean(promotionError);
+  const recipientInvalid = customerLoading || Boolean(customerError) ||
+    !receiverPhone.trim() || !customer?.customer_full_name.trim();
+  const deliveryInvalid = recipientInvalid || !selectedAddress;
+  const pickupInvalid = recipientInvalid || loadingBranches || Boolean(branchError) || !selectedBranch?.address;
+  const checkoutDisabled = busy || Boolean(cartSyncError) || priceLoading ||
+    customerLoading || Boolean(customerError) || items.length === 0 ||
+    (deliveryInfo?.type === 'PICKUP' && (loadingBranches || Boolean(branchError)));
 
-  const refreshCart = async () => {
-    const response = await customerCartService.getCart();
-    const cartData = response.cart ?? response;
-    setCart(cartData);
-    await fetchDirectPromotions(cartData.items ?? []);
+  const finishCartMutation = (refresh = false) => {
+    mutationLock.current = false;
+    if (refresh || reloadAfterMutation.current) {
+      reloadAfterMutation.current = false;
+      retryCart.current(true);
+    }
+  };
+
+  const handleCartRequestError = (error: unknown, title: string, fallback: string) => {
+    const message = getErrorMessage(error, 'Cart Service', fallback);
+    const uncertain = isUncertainRequest(error);
+    const feedback = uncertain ? `${message}\nHãy đồng bộ lại giỏ hàng trước khi tiếp tục.` : message;
+    if (uncertain) setCartSyncError(feedback);
+    showToast({
+      kind: 'error', title, message: feedback,
+      action: uncertain ? { label: 'Đồng bộ giỏ hàng', onPress: () => retryCart.current(true) } : undefined,
+    });
   };
 
   const handleUpdateQuantity = async (
     sku: string,
     action: 'increase' | 'decrease',
   ) => {
-    if (mutationLock.current) return;
+    if (cartEditDisabled || loadingCart.current || mutationLock.current) return;
     mutationLock.current = true;
     try {
       setUpdatingSkus((previous) => new Set(previous).add(sku));
@@ -671,27 +804,14 @@ export default function CartPage() {
         sku,
         action,
       });
-      DeviceEventEmitter.emit('cart-updated');
-      const cartData = updatedCart.cart ?? updatedCart;
+      const cartData = readCart(updatedCart);
       setCart(cartData);
-      await fetchDirectPromotions(cartData.items ?? []);
+      await fetchDirectPromotions(cartData.items);
+      DeviceEventEmitter.emit('cart-updated');
     } catch (err) {
-      showToast({
-        kind: 'error',
-        title: 'Không thể cập nhật giỏ hàng',
-        message: getErrorMessage(
-          err,
-          'Có lỗi xảy ra khi cập nhật số lượng',
-        ),
-        action: isUncertainRequest(err)
-          ? {
-              label: 'Đồng bộ giỏ hàng',
-              onPress: () => retryCart.current(true),
-            }
-          : undefined,
-      });
+      handleCartRequestError(err, 'Không thể cập nhật số lượng', 'Không thể cập nhật số lượng.');
     } finally {
-      mutationLock.current = false;
+      finishCartMutation();
       setUpdatingSkus((previous) => {
         const next = new Set(previous);
         next.delete(sku);
@@ -701,87 +821,46 @@ export default function CartPage() {
   };
 
   const handleRemoveItem = async (sku: string) => {
-    if (
-      !(await confirmAction('Bạn có chắc muốn xóa sản phẩm này khỏi giỏ hàng?'))
-    ) {
-      return;
-    }
-
-    if (mutationLock.current) return;
+    if (cartEditDisabled || loadingCart.current || mutationLock.current) return;
     mutationLock.current = true;
     try {
       setDeletingSku(sku);
       const updatedCart = await customerCartService.removeItem(sku);
-      DeviceEventEmitter.emit('cart-updated');
-      const cartData = updatedCart.cart ?? updatedCart;
+      const cartData = readCart(updatedCart);
       setCart(cartData);
-      await fetchDirectPromotions(cartData.items ?? []);
+      if (!cartData.items.length) setSelectedCoupon(null);
+      await fetchDirectPromotions(cartData.items);
+      DeviceEventEmitter.emit('cart-updated');
     } catch (err) {
-      showToast({
-        kind: 'error',
-        title: 'Không thể cập nhật giỏ hàng',
-        message: getErrorMessage(err, 'Có lỗi xảy ra khi xóa sản phẩm'),
-        action: isUncertainRequest(err)
-          ? {
-              label: 'Đồng bộ giỏ hàng',
-              onPress: () => retryCart.current(true),
-            }
-          : undefined,
-      });
+      handleCartRequestError(err, 'Không thể xóa sản phẩm', 'Không thể xóa sản phẩm.');
     } finally {
-      mutationLock.current = false;
+      finishCartMutation();
       setDeletingSku(null);
     }
   };
 
   const handleClearCart = async () => {
-    if (
-      !(await confirmAction(
-        'Bạn có chắc muốn xóa tất cả sản phẩm trong giỏ hàng?',
-      ))
-    ) {
-      return;
-    }
-
-    if (mutationLock.current) return;
+    if (cartEditDisabled || loadingCart.current || mutationLock.current) return;
     mutationLock.current = true;
     try {
       setClearing(true);
       const updatedCart = await customerCartService.clearCart();
-      DeviceEventEmitter.emit('cart-updated');
-      const cartData = updatedCart.cart ?? updatedCart;
+      const cartData = readCart(updatedCart);
       setCart(cartData);
       setDirectPromotions({});
+      setPromotionError('');
       setSelectedCoupon(null);
+      DeviceEventEmitter.emit('cart-updated');
     } catch (err) {
-      showToast({
-        kind: 'error',
-        title: 'Không thể cập nhật giỏ hàng',
-        message: getErrorMessage(
-          err,
-          'Có lỗi xảy ra khi làm trống giỏ hàng',
-        ),
-        action: isUncertainRequest(err)
-          ? {
-              label: 'Đồng bộ giỏ hàng',
-              onPress: () => retryCart.current(true),
-            }
-          : undefined,
-      });
+      handleCartRequestError(err, 'Không thể làm trống giỏ hàng', 'Không thể làm trống giỏ hàng.');
     } finally {
-      mutationLock.current = false;
+      finishCartMutation();
       setClearing(false);
     }
   };
 
   const handleCheckout = async () => {
-    if (orderPlaced || mutationLock.current) return;
-    const { userId } = await getStoredUser();
-
-    if (!userId) {
-      router.push('/customer/login');
-      return;
-    }
+    if (checkoutDisabled || loadingCart.current || mutationLock.current) return;
     if (!cart || cart.items.length === 0) {
       warn('Giỏ hàng đang trống.');
       return;
@@ -847,7 +926,6 @@ export default function CartPage() {
         : 10; // Kho tổng
 
     const orderData = {
-      userId,
       fulfillmentType,
       branchId,
       recipientName: deliveryInfo.fullName.trim(),
@@ -860,8 +938,8 @@ export default function CartPage() {
       shippingFee: 0,
 
       // Coupon áp dụng cho toàn đơn hàng
-      couponId: selectedCoupon?.couponId ?? null,
-      couponName: selectedCoupon?.couponName ?? null,
+      couponId: activeCoupon?.couponId ?? null,
+      couponName: activeCoupon?.couponName ?? null,
       couponDiscountAmount: couponDiscount,
 
       discountAmount: directDiscountTotal + couponDiscount,
@@ -869,12 +947,18 @@ export default function CartPage() {
       paymentMethod,
     };
 
-    if (mutationLock.current) return;
     mutationLock.current = true;
+    let placed = false;
     try {
       setCheckingOut(true);
+      const { userId } = await getStoredUser();
+      if (!userId) {
+        router.push('/customer/login');
+        return;
+      }
 
-      await customerOrderService.createOrder(orderData);
+      await customerOrderService.createOrder({ userId, ...orderData });
+      placed = true;
       DeviceEventEmitter.emit('order-updated');
       DeviceEventEmitter.emit('cart-updated');
       DeviceEventEmitter.emit('warranty-updated');
@@ -890,22 +974,21 @@ export default function CartPage() {
 
       setDeliveryInfo(null);
       setSelectedCoupon(null);
-      await refreshCart().catch(() => retryCart.current());
     } catch (err) {
       const uncertain = isUncertainRequest(err);
       showToast({
         kind: 'error',
         title: uncertain ? 'Chưa thể xác nhận đơn hàng' : 'Đặt hàng thất bại',
         message:
-          getErrorMessage(err, 'Không thể tạo đơn hàng.') +
+          getErrorMessage(err, 'Order Service', 'Không thể tạo đơn hàng.') +
           (uncertain ? ' Hãy kiểm tra trang Đơn hàng trước khi đặt lại.' : ''),
         action: uncertain
           ? { label: 'Kiểm tra đơn hàng', onPress: viewOrders }
           : undefined,
       });
     } finally {
-      mutationLock.current = false;
       setCheckingOut(false);
+      finishCartMutation(placed);
     }
   };
 
@@ -929,7 +1012,7 @@ export default function CartPage() {
           <RefreshControl
             refreshing={refreshing}
             onRefresh={() => {
-              if (!refreshing) retryCart.current(true);
+              if (!refreshing) retryCart.current();
             }}
             tintColor="#168b87"
           />
@@ -994,9 +1077,9 @@ export default function CartPage() {
           {items.length > 0 && (
             <Pressable
               accessibilityRole="button"
-              disabled={busy}
-              onPress={handleClearCart}
-              className={`min-h-11 justify-center ${busy ? 'opacity-40' : ''}`}
+              disabled={cartEditDisabled}
+              onPress={() => setConfirmation({ kind: 'clear' })}
+              className={`min-h-11 justify-center ${cartEditDisabled ? 'opacity-40' : ''}`}
             >
               <View className="flex-row items-center gap-2">
                 <Trash2 size={16} color="#dc2626" />
@@ -1020,6 +1103,13 @@ export default function CartPage() {
           {items.length} loại sản phẩm
         </Text>
 
+        {!!cartSyncError && (
+          <View className="mb-4">
+            <ServiceErrorPanel title="Giỏ hàng chưa được đồng bộ" message={cartSyncError}
+              onRetry={() => retryCart.current(true)} retrying={refreshing} />
+          </View>
+        )}
+
         {items.length === 0 ? (
           <View className="items-center rounded-3xl border border-slate-200 bg-white px-5 py-10">
             <View className="rounded-2xl bg-[#e6f5f4] p-4">
@@ -1041,15 +1131,6 @@ export default function CartPage() {
           </View>
         ) : (
           <>
-            {!!promotionError && (
-              <Text
-                accessibilityRole="alert"
-                className="mb-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-700"
-              >
-                {promotionError}. Giá sản phẩm vẫn được giữ nguyên nếu chưa tải
-                được khuyến mãi.
-              </Text>
-            )}
             {items.map((item) => {
               const pricing = itemPricing[item.sku];
               const hasPromotion = Boolean(pricing?.promotion);
@@ -1123,11 +1204,11 @@ export default function CartPage() {
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={`Giảm số lượng ${item.productName}`}
-                        disabled={busy || item.quantity <= 1}
+                        disabled={cartEditDisabled || item.quantity <= 1}
                         onPress={() =>
                           handleUpdateQuantity(item.sku, 'decrease')
                         }
-                        className={`h-11 w-11 items-center justify-center ${busy || item.quantity <= 1 ? 'opacity-30' : ''}`}
+                        className={`h-11 w-11 items-center justify-center ${cartEditDisabled || item.quantity <= 1 ? 'opacity-30' : ''}`}
                       >
                         <Minus size={20} color="#475569" />
                       </Pressable>
@@ -1140,11 +1221,11 @@ export default function CartPage() {
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={`Tăng số lượng ${item.productName}`}
-                        disabled={busy}
+                        disabled={cartEditDisabled}
                         onPress={() =>
                           handleUpdateQuantity(item.sku, 'increase')
                         }
-                        className={`h-11 w-11 items-center justify-center ${busy ? 'opacity-30' : ''}`}
+                        className={`h-11 w-11 items-center justify-center ${cartEditDisabled ? 'opacity-30' : ''}`}
                       >
                         <Plus size={20} color="#475569" />
                       </Pressable>
@@ -1162,8 +1243,8 @@ export default function CartPage() {
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={`Xóa ${item.productName}`}
-                      disabled={busy}
-                      onPress={() => handleRemoveItem(item.sku)}
+                      disabled={cartEditDisabled}
+                      onPress={() => setConfirmation({ kind: 'remove', sku: item.sku })}
                       className="min-h-11 min-w-11 items-center justify-center"
                     >
                       <View className="flex-row items-center gap-2">
@@ -1223,21 +1304,31 @@ export default function CartPage() {
               </View>
               <Pressable
                 accessibilityRole="button"
-                disabled={busy}
+                disabled={couponDisabled}
                 onPress={() => {
                   setIsCouponModalOpen(true);
-                  if (coupons.length === 0) void fetchCoupons();
+                  if (!couponLoading) void fetchCoupons();
                 }}
                 className="mt-4 rounded-xl border border-dashed border-[#168b87] bg-[#f0faf9] p-4"
               >
                 <Text className="text-sm font-semibold text-[#168b87]">
-                  {selectedCoupon
-                    ? `Coupon #${selectedCoupon.couponId}`
+                  {activeCoupon
+                    ? `Coupon #${activeCoupon.couponId}`
                     : 'Áp dụng mã giảm giá'}{' '}
                   ›
                 </Text>
               </Pressable>
-              {selectedCoupon && (
+              {(promotionError || couponError) && (
+                <View className="mt-3">
+                  <ServiceErrorPanel
+                    title="Không thể xác minh ưu đãi"
+                    message={promotionError || couponError}
+                    retrying={busy || promotionLoading || couponLoading}
+                    onRetry={() => promotionError ? void fetchDirectPromotions(items) : void fetchCoupons()}
+                  />
+                </View>
+              )}
+              {activeCoupon && (
                 <>
                   <Pressable
                     accessibilityRole="button"
@@ -1261,7 +1352,7 @@ export default function CartPage() {
               )}
               <View className="mt-4 flex-row flex-wrap items-center justify-between gap-2">
                 <Text className="font-bold text-slate-800">
-                  Tổng thanh toán
+                  {priceLoading || cartSyncError ? 'Tổng tạm tính' : promotionError ? 'Tổng cộng (giá gốc)' : 'Tổng cộng'}
                 </Text>
                 <Text className="text-2xl font-bold text-red-600">
                   {formatPrice(totalAmount)} ₫
@@ -1349,12 +1440,20 @@ export default function CartPage() {
                   );
                 })}
               </View>
+              {!!customerError && (
+                <View className="mt-4">
+                  <ServiceErrorPanel title="Không thể tải thông tin người nhận"
+                    message={customerError} onRetry={fetchCustomer} retrying={customerLoading} />
+                </View>
+              )}
               <Pressable
                 accessibilityRole="button"
-                disabled={busy || promotionLoading}
+                disabled={checkoutDisabled}
                 onPress={handleCheckout}
-                className={`mt-4 min-h-12 items-center justify-center rounded-xl bg-[#168b87] px-4 py-4 ${busy || promotionLoading ? 'opacity-50' : ''}`}
+                className={`mt-4 min-h-12 flex-row items-center justify-center gap-2 rounded-xl bg-[#168b87] px-4 py-4 ${checkoutDisabled ? 'opacity-50' : ''}`}
               >
+                {checkingOut ? <ActivityIndicator color="white" /> : orderPlaced
+                  ? <CheckCircle2 size={18} color="white" /> : <ShoppingBag size={18} color="white" />}
                 <Text className="text-sm font-bold text-white">
                   {orderPlaced ? 'Đã đặt hàng' : checkingOut ? 'Đang đặt hàng...' : 'Tiến hành đặt hàng'}
                 </Text>
@@ -1363,6 +1462,46 @@ export default function CartPage() {
           </>
         )}
       </StoreScrollView>
+
+      <Modal
+        visible={confirmation !== null}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        navigationBarTranslucent
+        onRequestClose={() => setConfirmation(null)}
+      >
+        <View className="flex-1 justify-center bg-black/50 px-5" style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}>
+          <Pressable className="absolute inset-0" accessibilityLabel="Đóng hộp xác nhận"
+            accessibilityRole="button" onPress={() => setConfirmation(null)} />
+          <View accessibilityViewIsModal className="w-full max-w-md self-center rounded-2xl bg-white p-5">
+            <View className="h-11 w-11 items-center justify-center rounded-xl bg-red-50">
+              <Trash2 size={21} color="#dc2626" />
+            </View>
+            <Text accessibilityRole="header" className="mt-3 text-lg font-bold text-slate-800">
+              {confirmation?.kind === 'clear' ? 'Xóa tất cả sản phẩm?' : 'Xóa sản phẩm?'}
+            </Text>
+            <Text className="mt-2 text-sm text-slate-600">
+              {confirmation?.kind === 'clear'
+                ? 'Bạn có chắc muốn xóa tất cả sản phẩm trong giỏ hàng?'
+                : 'Bạn có chắc muốn xóa sản phẩm này khỏi giỏ hàng?'}
+            </Text>
+            <View className="mt-5 flex-row gap-3">
+              <Pressable accessibilityRole="button" onPress={() => setConfirmation(null)}
+                className="min-h-11 flex-1 items-center justify-center rounded-xl border border-slate-200">
+                <Text className="font-semibold text-slate-700">Giữ lại</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" disabled={cartEditDisabled} onPress={() => {
+                setConfirmation(null);
+                if (confirmation?.kind === 'remove') void handleRemoveItem(confirmation.sku);
+                if (confirmation?.kind === 'clear') void handleClearCart();
+              }} className={`min-h-11 flex-1 items-center justify-center rounded-xl bg-red-600 ${cartEditDisabled ? 'opacity-40' : ''}`}>
+                <Text className="font-semibold text-white">Xóa</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* Modal thông tin nhận hàng */}
       <Modal
@@ -1422,18 +1561,8 @@ export default function CartPage() {
                     <ActivityIndicator className="my-4" color="#168b87" />
                   ) : customerError ? (
                     <View className="mt-3">
-                      <Text className="text-sm text-red-600">
-                        {customerError}
-                      </Text>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={fetchCustomer}
-                        className="min-h-11 justify-center"
-                      >
-                        <Text className="font-semibold text-[#168b87]">
-                          Thử lại
-                        </Text>
-                      </Pressable>
+                      <ServiceErrorPanel title="Không thể tải thông tin người nhận"
+                        message={customerError} onRetry={fetchCustomer} />
                     </View>
                   ) : (
                     <>
@@ -1537,13 +1666,9 @@ export default function CartPage() {
                       })}
                       <Pressable
                         accessibilityRole="button"
-                        disabled={
-                          !selectedAddress ||
-                          !receiverPhone.trim() ||
-                          !customer?.customer_full_name?.trim()
-                        }
+                        disabled={deliveryInvalid}
                         onPress={handleConfirmDelivery}
-                        className={`items-center rounded-xl bg-[#168b87] p-4 ${!selectedAddress || !receiverPhone.trim() || !customer?.customer_full_name?.trim() ? 'opacity-40' : ''}`}
+                        className={`items-center rounded-xl bg-[#168b87] p-4 ${deliveryInvalid ? 'opacity-40' : ''}`}
                       >
                         <Text className="font-bold text-white">
                           Xác nhận thông tin
@@ -1555,20 +1680,7 @@ export default function CartPage() {
                       {loadingBranches ? (
                         <ActivityIndicator color="#168b87" />
                       ) : branchError ? (
-                        <View className="rounded-xl bg-red-50 p-4">
-                          <Text className="text-sm text-red-600">
-                            {branchError}
-                          </Text>
-                          <Pressable
-                            accessibilityRole="button"
-                            onPress={fetchBranches}
-                            className="min-h-11 justify-center"
-                          >
-                            <Text className="font-semibold text-[#168b87]">
-                              Thử lại
-                            </Text>
-                          </Pressable>
-                        </View>
+                        <ServiceErrorPanel title="Không thể tải cửa hàng" message={branchError} onRetry={fetchBranches} />
                       ) : (
                         <>
                           {branches.length === 0 && (
@@ -1637,13 +1749,9 @@ export default function CartPage() {
                       )}
                       <Pressable
                         accessibilityRole="button"
-                        disabled={
-                          !selectedBranch?.address ||
-                          !receiverPhone.trim() ||
-                          !customer?.customer_full_name?.trim()
-                        }
+                        disabled={pickupInvalid}
                         onPress={handleConfirmPickup}
-                        className={`items-center rounded-xl bg-[#168b87] p-4 ${!selectedBranch?.address || !receiverPhone.trim() || !customer?.customer_full_name?.trim() ? 'opacity-40' : ''}`}
+                        className={`items-center rounded-xl bg-[#168b87] p-4 ${pickupInvalid ? 'opacity-40' : ''}`}
                       >
                         <Text className="font-bold text-white">
                           Xác nhận cửa hàng
@@ -1753,19 +1861,10 @@ export default function CartPage() {
               <ScrollView contentContainerStyle={{ padding: 20 }}>
                 {couponLoading ? (
                   <ActivityIndicator color="#168b87" />
-                ) : couponError ? (
-                  <View className="rounded-xl bg-red-50 p-4">
-                    <Text className="text-sm text-red-600">{couponError}</Text>
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={fetchCoupons}
-                      className="min-h-11 justify-center"
-                    >
-                      <Text className="font-semibold text-[#168b87]">
-                        Thử lại
-                      </Text>
-                    </Pressable>
-                  </View>
+                ) : promotionError || couponError ? (
+                  <ServiceErrorPanel title="Không thể xác minh ưu đãi"
+                    message={promotionError || couponError}
+                    onRetry={() => promotionError ? void fetchDirectPromotions(items) : void fetchCoupons()} />
                 ) : coupons.length === 0 ? (
                   <Text className="py-8 text-center text-sm text-slate-500">
                     Hiện không có mã giảm giá.
