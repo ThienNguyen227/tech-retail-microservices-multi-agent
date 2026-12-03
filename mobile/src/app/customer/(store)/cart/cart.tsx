@@ -1,6 +1,8 @@
+import { CustomerToast, useCustomerToast } from '@/components/customer-toast';
 import {
   ChevronLeft,
   Banknote,
+  CreditCard,
   Clock,
   MapPin,
   Phone,
@@ -55,12 +57,6 @@ const confirmAction = (message: string) =>
       { cancelable: true, onDismiss: () => resolve(false) },
     );
   });
-
-const getErrorMessage = (error: unknown, fallback: string) => {
-  if (isAxiosError(error))
-    return error.response?.data?.message || error.message || fallback;
-  return error instanceof Error ? error.message : fallback;
-};
 
 const imageUrl = (image: string, attempt = 0) => {
   if (/^https?:\/\//.test(image)) return image;
@@ -191,6 +187,12 @@ const PAYMENT_METHODS = [
     description: 'Thanh toán qua ứng dụng Ví MoMo',
     icon: Wallet,
   },
+  {
+    code: 'VNPAY',
+    name: 'Cổng thanh toán VNPAY',
+    description: 'Thanh toán qua cổng VNPAY',
+    icon: CreditCard,
+  },
 ];
 
 const dayOfWeekLabels: Record<string, string> = {
@@ -233,8 +235,38 @@ function calculatePromotionDiscount(
   return Math.min(discount, maxDiscount, subtotal);
 }
 
+function isUncertainRequest(error: unknown) {
+  if (!isAxiosError(error)) return false;
+  const status = error.response?.status;
+  return status === undefined || status === 408 || status >= 500;
+}
+
+function getErrorMessage(error: unknown, fallback: string): string {
+  if (!isAxiosError(error))
+    return error instanceof Error ? error.message : fallback;
+  const message = error.response?.data?.message;
+  if (Array.isArray(message)) {
+    const details = message
+      .filter((item): item is string => typeof item === 'string')
+      .join('\n');
+    if (details) return details;
+  }
+  if (
+    typeof message === 'string' &&
+    message.trim() &&
+    !message.trim().startsWith('<')
+  )
+    return message;
+  return error.response
+    ? fallback
+    : 'Chưa nhận được phản hồi từ máy chủ. Vui lòng kiểm tra kết nối.';
+}
+
 export default function CartPage() {
   const router = useRouter();
+  const showToast = useCustomerToast();
+  const warn = (message: string) => showToast({ kind: 'warning', title: 'Thông tin giỏ hàng', message });
+  const viewOrders = () => router.push('/customer/order');
   const insets = useSafeAreaInsets();
   const retryCart = useRef<(isRefresh?: boolean) => void>(() => {});
   const mutationLock = useRef(false);
@@ -284,6 +316,7 @@ export default function CartPage() {
     useState<CustomerAddress | null>(null);
 
   const [paymentMethod, setPaymentMethod] = useState('COD');
+  const [orderPlaced, setOrderPlaced] = useState(false);
   const [checkingOut, setCheckingOut] = useState(false);
 
   const items = useMemo(() => cart?.items ?? [], [cart]);
@@ -489,6 +522,7 @@ export default function CartPage() {
   useFocusEffect(
     useCallback(() => {
       let cancelled = false;
+      setOrderPlaced(false);
 
       const loadCart = async (isRefresh = false) => {
         try {
@@ -566,15 +600,15 @@ export default function CartPage() {
 
   const handleConfirmDelivery = () => {
     if (!customer?.customer_full_name.trim()) {
-      Alert.alert('Giỏ hàng', 'Không tìm thấy tên người nhận.');
+      warn('Không tìm thấy tên người nhận.');
       return;
     }
     if (!receiverPhone.trim()) {
-      Alert.alert('Giỏ hàng', 'Vui lòng nhập số điện thoại.');
+      warn('Vui lòng nhập số điện thoại.');
       return;
     }
     if (!selectedAddress) {
-      Alert.alert('Giỏ hàng', 'Vui lòng chọn địa chỉ nhận hàng.');
+      warn('Vui lòng chọn địa chỉ nhận hàng.');
       return;
     }
 
@@ -590,19 +624,19 @@ export default function CartPage() {
 
   const handleConfirmPickup = () => {
     if (!customer?.customer_full_name.trim()) {
-      Alert.alert('Giỏ hàng', 'Không tìm thấy tên người nhận.');
+      warn('Không tìm thấy tên người nhận.');
       return;
     }
     if (!receiverPhone.trim()) {
-      Alert.alert('Giỏ hàng', 'Vui lòng nhập số điện thoại.');
+      warn('Vui lòng nhập số điện thoại.');
       return;
     }
     if (!selectedBranch) {
-      Alert.alert('Giỏ hàng', 'Vui lòng chọn cửa hàng nhận hàng.');
+      warn('Vui lòng chọn cửa hàng nhận hàng.');
       return;
     }
     if (!selectedBranch.address) {
-      Alert.alert('Giỏ hàng', 'Cửa hàng chưa có thông tin địa chỉ.');
+      warn('Cửa hàng chưa có thông tin địa chỉ.');
       return;
     }
 
@@ -616,7 +650,7 @@ export default function CartPage() {
   };
 
   const busy =
-    checkingOut || clearing || deletingSku !== null || updatingSkus.size > 0;
+    orderPlaced || checkingOut || clearing || deletingSku !== null || updatingSkus.size > 0;
 
   const refreshCart = async () => {
     const response = await customerCartService.getCart();
@@ -642,10 +676,20 @@ export default function CartPage() {
       setCart(cartData);
       await fetchDirectPromotions(cartData.items ?? []);
     } catch (err) {
-      Alert.alert(
-        'Giỏ hàng',
-        getErrorMessage(err, 'Có lỗi xảy ra khi cập nhật số lượng'),
-      );
+      showToast({
+        kind: 'error',
+        title: 'Không thể cập nhật giỏ hàng',
+        message: getErrorMessage(
+          err,
+          'Có lỗi xảy ra khi cập nhật số lượng',
+        ),
+        action: isUncertainRequest(err)
+          ? {
+              label: 'Đồng bộ giỏ hàng',
+              onPress: () => retryCart.current(true),
+            }
+          : undefined,
+      });
     } finally {
       mutationLock.current = false;
       setUpdatingSkus((previous) => {
@@ -673,10 +717,17 @@ export default function CartPage() {
       setCart(cartData);
       await fetchDirectPromotions(cartData.items ?? []);
     } catch (err) {
-      Alert.alert(
-        'Giỏ hàng',
-        getErrorMessage(err, 'Có lỗi xảy ra khi xóa sản phẩm'),
-      );
+      showToast({
+        kind: 'error',
+        title: 'Không thể cập nhật giỏ hàng',
+        message: getErrorMessage(err, 'Có lỗi xảy ra khi xóa sản phẩm'),
+        action: isUncertainRequest(err)
+          ? {
+              label: 'Đồng bộ giỏ hàng',
+              onPress: () => retryCart.current(true),
+            }
+          : undefined,
+      });
     } finally {
       mutationLock.current = false;
       setDeletingSku(null);
@@ -703,10 +754,20 @@ export default function CartPage() {
       setDirectPromotions({});
       setSelectedCoupon(null);
     } catch (err) {
-      Alert.alert(
-        'Giỏ hàng',
-        getErrorMessage(err, 'Có lỗi xảy ra khi làm trống giỏ hàng'),
-      );
+      showToast({
+        kind: 'error',
+        title: 'Không thể cập nhật giỏ hàng',
+        message: getErrorMessage(
+          err,
+          'Có lỗi xảy ra khi làm trống giỏ hàng',
+        ),
+        action: isUncertainRequest(err)
+          ? {
+              label: 'Đồng bộ giỏ hàng',
+              onPress: () => retryCart.current(true),
+            }
+          : undefined,
+      });
     } finally {
       mutationLock.current = false;
       setClearing(false);
@@ -714,6 +775,7 @@ export default function CartPage() {
   };
 
   const handleCheckout = async () => {
+    if (orderPlaced || mutationLock.current) return;
     const { userId } = await getStoredUser();
 
     if (!userId) {
@@ -721,7 +783,7 @@ export default function CartPage() {
       return;
     }
     if (!cart || cart.items.length === 0) {
-      Alert.alert('Giỏ hàng', 'Giỏ hàng đang trống.');
+      warn('Giỏ hàng đang trống.');
       return;
     }
     if (!deliveryInfo) {
@@ -729,7 +791,7 @@ export default function CartPage() {
       return;
     }
     if (!deliveryInfo.fullName?.trim() || !deliveryInfo.phone?.trim()) {
-      Alert.alert('Giỏ hàng', 'Vui lòng cung cấp đầy đủ thông tin người nhận.');
+      warn('Vui lòng cung cấp đầy đủ thông tin người nhận.');
       return;
     }
 
@@ -741,7 +803,7 @@ export default function CartPage() {
     if (deliveryInfo.type === 'DELIVERY') {
       const address = deliveryInfo.address;
       if (!address) {
-        Alert.alert('Giỏ hàng', 'Vui lòng chọn địa chỉ nhận hàng.');
+        warn('Vui lòng chọn địa chỉ nhận hàng.');
         return;
       }
 
@@ -752,7 +814,7 @@ export default function CartPage() {
     } else {
       const branch = deliveryInfo.branch;
       if (!branch?.address) {
-        Alert.alert('Giỏ hàng', 'Vui lòng chọn cửa hàng nhận hàng.');
+        warn('Vui lòng chọn cửa hàng nhận hàng.');
         return;
       }
 
@@ -817,17 +879,30 @@ export default function CartPage() {
       DeviceEventEmitter.emit('cart-updated');
       DeviceEventEmitter.emit('warranty-updated');
 
-      Alert.alert('Giỏ hàng', 'Đặt hàng thành công!');
+      setOrderPlaced(true);
+      showToast({
+        kind: 'success',
+        title: 'Đặt hàng thành công',
+        message: 'Bạn có thể xem chi tiết và theo dõi đơn vừa đặt.',
+        persistent: true,
+        action: { label: 'Xem đơn hàng', onPress: viewOrders },
+      });
 
       setDeliveryInfo(null);
       setSelectedCoupon(null);
       await refreshCart().catch(() => retryCart.current());
-      router.push('/customer/order' as Href);
     } catch (err) {
-      Alert.alert(
-        'Giỏ hàng',
-        err instanceof Error ? err.message : 'Có lỗi xảy ra khi đặt hàng.',
-      );
+      const uncertain = isUncertainRequest(err);
+      showToast({
+        kind: 'error',
+        title: uncertain ? 'Chưa thể xác nhận đơn hàng' : 'Đặt hàng thất bại',
+        message:
+          getErrorMessage(err, 'Không thể tạo đơn hàng.') +
+          (uncertain ? ' Hãy kiểm tra trang Đơn hàng trước khi đặt lại.' : ''),
+        action: uncertain
+          ? { label: 'Kiểm tra đơn hàng', onPress: viewOrders }
+          : undefined,
+      });
     } finally {
       mutationLock.current = false;
       setCheckingOut(false);
@@ -1281,7 +1356,7 @@ export default function CartPage() {
                 className={`mt-4 min-h-12 items-center justify-center rounded-xl bg-[#168b87] px-4 py-4 ${busy || promotionLoading ? 'opacity-50' : ''}`}
               >
                 <Text className="text-sm font-bold text-white">
-                  {checkingOut ? 'Đang đặt hàng...' : 'Tiến hành đặt hàng'}
+                  {orderPlaced ? 'Đã đặt hàng' : checkingOut ? 'Đang đặt hàng...' : 'Tiến hành đặt hàng'}
                 </Text>
               </Pressable>
             </View>
@@ -1627,6 +1702,7 @@ export default function CartPage() {
             </View>
           )}
         </View>
+        <CustomerToast />
       </Modal>
 
       {/* Modal coupon */}
@@ -1748,6 +1824,7 @@ export default function CartPage() {
             </View>
           </View>
         </View>
+        <CustomerToast />
       </Modal>
     </View>
   );

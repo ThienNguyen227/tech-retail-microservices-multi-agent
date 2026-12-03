@@ -1,3 +1,5 @@
+import { useCustomerToast } from '@/components/customer-toast';
+import { isAxiosError } from 'axios';
 import {
   ChevronLeft,
   ChevronDown,
@@ -14,9 +16,8 @@ import {
   Smartphone,
 } from 'lucide-react-native';
 import { StoreScrollView } from '@/components/store-scroll-to-top';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   Image,
   Pressable,
   RefreshControl,
@@ -147,6 +148,33 @@ function InfoList({ label, value }: { label: string; value?: unknown }) {
   return <InfoRow label={label} value={value} />;
 }
 
+function isUncertainRequest(error: unknown) {
+  if (!isAxiosError(error)) return false;
+  const status = error.response?.status;
+  return status === undefined || status === 408 || status >= 500;
+}
+
+function getErrorMessage(error: unknown, fallback: string): string {
+  if (!isAxiosError(error))
+    return error instanceof Error ? error.message : fallback;
+  const message = error.response?.data?.message;
+  if (Array.isArray(message)) {
+    const details = message
+      .filter((item): item is string => typeof item === 'string')
+      .join('\n');
+    if (details) return details;
+  }
+  if (
+    typeof message === 'string' &&
+    message.trim() &&
+    !message.trim().startsWith('<')
+  )
+    return message;
+  return error.response
+    ? fallback
+    : 'Chưa nhận được phản hồi từ máy chủ. Vui lòng kiểm tra kết nối.';
+}
+
 export default function PhoneProductDetail({
   product,
   selectedSlug,
@@ -161,6 +189,8 @@ export default function PhoneProductDetail({
   const [color, setColor] = useState(initial?.colorSlug ?? '');
   const [imageIndex, setImageIndex] = useState(0);
   const [promotion, setPromotion] = useState<PromotionDiscount | null>(null);
+  const showToast = useCustomerToast();
+  const addingLock = useRef(false);
   const [adding, setAdding] = useState(false);
   const [previousSlug, setPreviousSlug] = useState(selectedSlug);
   if (selectedSlug !== previousSlug) {
@@ -249,18 +279,31 @@ export default function PhoneProductDetail({
     router.setParams({ slug: variant.slug });
   };
   const addToCart = async () => {
-    if (!selected) return;
-    const user = await getStoredUser();
-    if (!user.userId) {
-      Alert.alert(
-        'Yêu cầu đăng nhập',
-        'Vui lòng đăng nhập để thêm sản phẩm vào giỏ hàng.',
-      );
-      router.push('/customer/(auth)/login' as never);
+    if (addingLock.current) return;
+    if (!selected) {
+      showToast({
+        kind: 'error',
+        title: 'Chưa chọn phiên bản',
+        message: 'Vui lòng chọn phiên bản sản phẩm.',
+      });
       return;
     }
+    addingLock.current = true;
     setAdding(true);
     try {
+      const user = await getStoredUser();
+      if (!user.userId) {
+        showToast({
+          kind: 'error',
+          title: 'Bạn chưa đăng nhập',
+          message: 'Vui lòng đăng nhập để thêm sản phẩm vào giỏ hàng.',
+          action: {
+            label: 'Đăng nhập ngay',
+            onPress: () => router.push('/customer/login'),
+          },
+        });
+        return;
+      }
       await customerCartService.addItem({
         userId: user.userId,
         item: {
@@ -274,13 +317,40 @@ export default function PhoneProductDetail({
         },
       });
       DeviceEventEmitter.emit('cart-updated');
-      Alert.alert('Thành công', 'Đã thêm sản phẩm vào giỏ hàng.');
+      showToast({
+        kind: 'success',
+        title: 'Đã thêm vào giỏ hàng',
+        message: `${product.name} ${selected.storage} ${selected.color}`,
+        action: {
+          label: 'Xem giỏ hàng',
+          onPress: () => router.push('/customer/cart'),
+        },
+      });
     } catch (error) {
-      Alert.alert(
-        'Không thể thêm vào giỏ',
-        error instanceof Error ? error.message : 'Vui lòng thử lại.',
-      );
+      const uncertain = isUncertainRequest(error);
+      const needsLogin = isAxiosError(error) && error.response?.status === 401;
+      showToast({
+        kind: 'error',
+        title: uncertain
+          ? 'Chưa thể xác nhận thêm vào giỏ'
+          : 'Không thể thêm vào giỏ hàng',
+        message:
+          getErrorMessage(error, 'Vui lòng thử lại.') +
+          (uncertain ? ' Hãy kiểm tra giỏ hàng trước khi thử lại.' : ''),
+        action: needsLogin
+          ? {
+              label: 'Đăng nhập lại',
+              onPress: () => router.push('/customer/login'),
+            }
+          : uncertain
+            ? {
+                label: 'Kiểm tra giỏ hàng',
+                onPress: () => router.push('/customer/cart'),
+              }
+            : undefined,
+      });
     } finally {
+      addingLock.current = false;
       setAdding(false);
     }
   };
