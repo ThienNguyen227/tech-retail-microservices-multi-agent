@@ -26,7 +26,7 @@ import {
   ActivityIndicator,
   AppState,
   Image,
-  Linking,
+  Platform,
   Modal,
   Pressable,
   RefreshControl,
@@ -36,8 +36,15 @@ import {
   DeviceEventEmitter,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import axios, { isAxiosError } from 'axios';
-import { FRONTEND_ASSET_URL, PAYMENT_SERVICE_URL } from '@/constants/api';
+import * as WebBrowser from 'expo-web-browser';
+import { CustomerToast, useCustomerToast } from '@/components/customer-toast';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { isAxiosError } from 'axios';
+import {
+  customerPaymentService,
+  type GetTransactionStatusResponse,
+} from '@/lib/axios/services/customer-services/payment_service';
+import { FRONTEND_ASSET_URL } from '@/constants/api';
 import { getStoredUser } from '@/lib/storage/secure_storage';
 import { customerOrderService } from '@/lib/axios/services/customer-services/order_service';
 
@@ -206,12 +213,6 @@ function ProcessingStatusIcon({ statusId }: { statusId: number }) {
   return <Loader2 size={16} color={color} />;
 }
 
-const getErrorMessage = (error: unknown, fallback: string) => {
-  if (isAxiosError(error) && typeof error.response?.data?.message === 'string')
-    return error.response.data.message;
-  return error instanceof Error ? error.message : fallback;
-};
-
 const imageUrl = (image: string, attempt = 0) => {
   if (/^https?:\/\//.test(image)) return image;
   const path = image.replace(/^\/?product\//, '').replace(/^\//, '');
@@ -222,13 +223,235 @@ const imageUrl = (image: string, attempt = 0) => {
 };
 
 // ==========================================
+// PAYMENT HELPERS
+// ==========================================
+
+const PAYMENT_POLL_LIMIT = 6;
+const PAYMENT_POLL_INTERVAL_MS = 2000;
+
+type PaymentAttempt = {
+  transactionCode: string;
+  orderId: number;
+  orderCode: string;
+  methodId: number;
+};
+
+function paymentStoragePrefix(userId: string) {
+  return `customer-payment-attempts:${encodeURIComponent(userId)}:`;
+}
+
+// Mỗi mã giao dịch có khóa riêng để hai đơn được cập nhật đồng thời.
+function savePaymentAttempt(userId: string, attempt: PaymentAttempt) {
+  return AsyncStorage.setItem(
+    paymentStoragePrefix(userId) + attempt.transactionCode,
+    JSON.stringify(attempt),
+  );
+}
+
+function removePaymentAttempt(userId: string, code: string) {
+  return AsyncStorage.removeItem(paymentStoragePrefix(userId) + code);
+}
+
+async function readPaymentAttempts(
+  userId: string,
+): Promise<PaymentAttempt[]> {
+  const start = paymentStoragePrefix(userId);
+  const keys = (await AsyncStorage.getAllKeys()).filter((key) =>
+    key.startsWith(start),
+  );
+  if (!keys.length) return [];
+  const entries = await AsyncStorage.multiGet(keys);
+  const attempts: PaymentAttempt[] = [];
+  for (const [key, value] of entries) {
+    if (value === null) continue;
+    const item = JSON.parse(value);
+    if (
+      !item ||
+      !Number.isSafeInteger(item.orderId) ||
+      item.orderId <= 0 ||
+      typeof item.orderCode !== 'string' ||
+      typeof item.transactionCode !== 'string' ||
+      !item.transactionCode.trim() ||
+      key !== start + item.transactionCode ||
+      ![2, 3].includes(item.methodId)
+    ) {
+      throw new Error('Không đọc được thông tin giao dịch đã lưu.');
+    }
+    attempts.push(item);
+  }
+  return attempts;
+}
+
+function isUncertainRequest(error: unknown) {
+  if (!isAxiosError(error)) return false;
+  const status = error.response?.status;
+  return status === undefined || status === 408 || status >= 500;
+}
+
+function getErrorMessage(error: unknown, fallback: string): string {
+  if (!isAxiosError(error))
+    return error instanceof Error ? error.message : fallback;
+  const message = error.response?.data?.message;
+  if (Array.isArray(message)) {
+    const details = message
+      .filter((item): item is string => typeof item === 'string')
+      .join('\n');
+    if (details) return details;
+  }
+  if (
+    typeof message === 'string' &&
+    message.trim() &&
+    !message.trim().startsWith('<')
+  )
+    return message;
+  return error.response
+    ? fallback
+    : 'Chưa nhận được phản hồi từ máy chủ. Vui lòng kiểm tra kết nối.';
+}
+
+const canPay = (order: Order) =>
+  [2, 3].includes(order.order_order_payment_method_id) &&
+  order.order_order_payment_status_id === 1 &&
+  ![7, 8, 9].includes(order.order_order_processing_status_id);
+
+function waitForPaymentCheck(signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, PAYMENT_POLL_INTERVAL_MS);
+    signal.addEventListener('abort', finish);
+    if (signal.aborted) finish();
+  });
+}
+
+type PaymentCheck = {
+  kind: 'success' | 'error' | 'pending';
+  title: string;
+  message: string;
+  resolved: boolean;
+  needsReview?: boolean;
+};
+
+function describePayment(result: GetTransactionStatusResponse): PaymentCheck {
+  switch (result.transactionStatus) {
+    case 'SUCCESS':
+      return {
+        kind: 'success',
+        title: 'Thanh toán thành công',
+        message: `Giao dịch ${Number(result.amount).toLocaleString('vi-VN')} ₫ đã được xác nhận.`,
+        resolved: true,
+      };
+    case 'FAILED':
+    case 'CANCELLED':
+      return {
+        kind: 'error',
+        title:
+          result.transactionStatus === 'FAILED'
+            ? 'Thanh toán thất bại'
+            : 'Giao dịch đã bị hủy',
+        message:
+          result.paymentStatus === 'PAID'
+            ? 'Đơn hàng đã được thanh toán bằng giao dịch khác.'
+            : 'Bạn có thể thanh toán lại nếu tài khoản chưa bị trừ tiền.',
+        resolved: true,
+      };
+    case 'EXPIRED':
+      return {
+        kind: 'pending',
+        title: 'Giao dịch đã hết hạn',
+        message: 'Cần xác minh kết quả với cổng thanh toán trước khi thử lại.',
+        resolved: false,
+        needsReview: true,
+      };
+    case 'PENDING':
+      return {
+        kind: 'pending',
+        title: 'Đang chờ xác nhận thanh toán',
+        message: 'Bạn có thể kiểm tra lại sau hoặc tiếp tục với đơn hàng khác.',
+        resolved: false,
+      };
+    default:
+      throw new Error('Trạng thái giao dịch không hợp lệ.');
+  }
+}
+
+// Chỉ gỡ giao dịch thành công sau khi Order Service cũng xác nhận đã thu tiền.
+async function verifyPayment(
+  attempt: PaymentAttempt,
+  signal: AbortSignal,
+  refreshPaid: (orderId: number) => Promise<boolean>,
+): Promise<PaymentCheck | undefined> {
+  let outcome: PaymentCheck = {
+    kind: 'pending',
+    title: 'Giao dịch chưa được xác minh',
+    message: 'Vui lòng kiểm tra lại trước khi thanh toán lần nữa.',
+    resolved: false,
+  };
+  for (let i = 0; i < PAYMENT_POLL_LIMIT && !signal.aborted; i++) {
+    try {
+      const result = await customerPaymentService.getTransactionStatus(
+        attempt.transactionCode,
+        signal,
+      );
+      if (signal.aborted) return;
+      if (
+        result.transactionCode !== attempt.transactionCode ||
+        result.orderId !== attempt.orderId ||
+        result.paymentMethod !== (attempt.methodId === 2 ? 'MOMO' : 'VNPAY') ||
+        !['UNPAID', 'PAID'].includes(result.paymentStatus)
+      )
+        throw new Error('Giao dịch không khớp.');
+      const state = describePayment(result);
+      if (
+        result.paymentStatus === 'PAID' ||
+        result.transactionStatus === 'SUCCESS'
+      ) {
+        const paid = await refreshPaid(result.orderId).catch(() => false);
+        if (signal.aborted) return;
+        if (state.resolved && paid) return state;
+        outcome = state.resolved
+          ? {
+              ...state,
+              resolved: false,
+              message:
+                state.message + ' Trạng thái đơn hàng đang được đồng bộ.',
+            }
+          : state;
+      } else if (state.resolved) {
+        await refreshPaid(result.orderId).catch(() => false);
+        return signal.aborted ? undefined : state;
+      } else {
+        outcome = state;
+      }
+      if (result.transactionStatus === 'EXPIRED') return outcome;
+    } catch (error) {
+      if (signal.aborted) return;
+      if (
+        isAxiosError(error) &&
+        [400, 401, 403, 404].includes(error.response?.status ?? 0)
+      )
+        break;
+    }
+    if (i < PAYMENT_POLL_LIMIT - 1) await waitForPaymentCheck(signal);
+  }
+  return signal.aborted ? undefined : outcome;
+}
+
+// ==========================================
 // COMPONENT
 // ==========================================
 
 export default function OrdersPage() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const loadRequest = useRef(0);
+  const showToast = useCustomerToast();
+  const checkRequest = useRef<AbortController | null>(null);
+  const focused = useRef(false);
+  const owner = useRef<string | null>(null);
+  const preferredOrder = useRef<number | null>(null);
   const actionLock = useRef(false);
 
   const [orders, setOrders] = useState<Order[]>([]);
@@ -239,7 +462,9 @@ export default function OrdersPage() {
   const [cancelLoading, setCancelLoading] = useState(false);
   const [paymentLoading, setPaymentLoading] = useState<number | null>(null);
   const [error, setError] = useState('');
-  const [actionError, setActionError] = useState('');
+  const [attempts, setAttempts] = useState<PaymentAttempt[]>([]);
+  const [checking, setChecking] = useState<string[]>([]);
+  const [notes, setNotes] = useState<Record<string, string>>({});
   const [imageAttempts, setImageAttempts] = useState<Record<number, number>>(
     {},
   );
@@ -248,57 +473,149 @@ export default function OrdersPage() {
   // AUTHENTICATION / FETCH ORDERS
   // ==========================================
 
-  const fetchOrders = useCallback(
-    async (initial = true) => {
-      if (actionLock.current) return;
-      const requestId = ++loadRequest.current;
+  const refreshOrders = useCallback(
+    async function refresh(
+      initial = false,
+      requestedOrder?: number,
+    ): Promise<void> {
+      if (!focused.current || actionLock.current) return;
+      checkRequest.current?.abort();
+      const controller = new AbortController();
+      checkRequest.current = controller;
+      const { signal } = controller;
+      if (initial) setLoading(true);
+      setRefreshing(true);
+      setChecking([]);
       try {
-        if (initial) setLoading(true);
-        else setRefreshing(true);
-        setError('');
         const { userId } = await getStoredUser();
-        if (requestId !== loadRequest.current) return;
+        if (signal.aborted) return;
         if (!userId) {
-          setOrders([]);
-          setSelectedOrder(null);
-          setCancelTarget(null);
           router.replace('/customer/login');
           return;
         }
-        const data: Order[] = await customerOrderService.getOrderList();
-        if (requestId !== loadRequest.current) return;
-        setOrders(data);
-        setSelectedOrder((current) =>
-          current
-            ? (data.find((order) => order.order_id === current.order_id) ??
-              null)
-            : null,
+        if (owner.current !== userId) {
+          owner.current = userId;
+          setOrders([]);
+          setSelectedOrder(null);
+          setCancelTarget(null);
+          setAttempts([]);
+          setNotes({});
+          preferredOrder.current = null;
+        }
+        let listVersion = 0;
+        const loadList = async (): Promise<Order[]> => {
+          const version = ++listVersion;
+          const list: Order[] = await customerOrderService.getOrderList(signal);
+          if (
+            !Array.isArray(list) ||
+            list.some((item) => !Array.isArray(item?.order_item))
+          ) {
+            throw new Error('Dữ liệu danh sách đơn hàng không hợp lệ.');
+          }
+          if (!signal.aborted && version === listVersion) {
+            setError('');
+            setOrders(list);
+            setSelectedOrder((current) =>
+              current
+                ? (list.find((o) => o.order_id === current.order_id) ?? null)
+                : null,
+            );
+          }
+          return list;
+        };
+        const [history, ordersResult] = await Promise.allSettled([
+          readPaymentAttempts(userId),
+          loadList(),
+        ]);
+        if (signal.aborted) return;
+        if (history.status === 'rejected') throw history.reason;
+        const stored = history.value;
+        if (ordersResult.status === 'rejected') {
+          setError(getErrorMessage(ordersResult.reason, 'Không thể tải danh sách đơn hàng.'));
+        }
+        setAttempts(stored);
+        setChecking(stored.map((a) => a.transactionCode));
+        setLoading(false);
+        setRefreshing(false);
+        const focusCode =
+          stored.find(
+            (a) => a.orderId === (requestedOrder ?? preferredOrder.current),
+          )?.transactionCode ?? stored[0]?.transactionCode;
+        await Promise.all(
+          stored.map(async (attempt) => {
+            const code = attempt.transactionCode;
+            const result = await verifyPayment(attempt, signal, async (id) =>
+              (await loadList()).some(
+                (order) =>
+                  order.order_id === id &&
+                  order.order_order_payment_status_id === 2,
+              ),
+            );
+            if (signal.aborted || !result) return;
+            if (result.resolved) {
+              await removePaymentAttempt(userId, code);
+              if (signal.aborted) return;
+              setAttempts((items) =>
+                items.filter((item) => item.transactionCode !== code),
+              );
+            }
+            setNotes((current) => ({ ...current, [code]: result.title }));
+            setChecking((current) => current.filter((item) => item !== code));
+            if (
+              code === focusCode &&
+              !actionLock.current &&
+              (result.kind !== 'pending' ||
+                result.needsReview ||
+                requestedOrder === attempt.orderId)
+            ) {
+              showToast({
+                kind: result.kind,
+                title: result.title,
+                message: `Đơn #${attempt.orderCode} · ${result.message}`,
+                persistent: !result.resolved,
+                action: result.resolved
+                  ? undefined
+                  : {
+                      label: 'Kiểm tra lại',
+                      onPress: () => void refresh(false, attempt.orderId),
+                    },
+              });
+            }
+          }),
         );
-      } catch {
-        if (requestId === loadRequest.current)
-          setError('Không thể tải danh sách đơn hàng. Vui lòng thử lại.');
+      } catch (err) {
+        if (!signal.aborted)
+          setError(
+            getErrorMessage(
+              err,
+              'Không thể tải đơn hàng và giao dịch. Vui lòng thử lại.',
+            ),
+          );
       } finally {
-        if (requestId === loadRequest.current) {
+        if (!signal.aborted) {
           setLoading(false);
           setRefreshing(false);
+          setChecking([]);
         }
       }
     },
-    [router],
+    [router, showToast],
   );
 
   useFocusEffect(
     useCallback(() => {
-      void fetchOrders();
-      // Cập nhật trạng thái khi quay lại sau thanh toán ngoài ứng dụng.
+      focused.current = true;
+      void refreshOrders(true);
       const subscription = AppState.addEventListener('change', (state) => {
-        if (state === 'active') void fetchOrders(false);
+        if (state === 'active') void refreshOrders();
+        else checkRequest.current?.abort();
       });
       return () => {
-        loadRequest.current++;
+        focused.current = false;
+        checkRequest.current?.abort();
         subscription.remove();
       };
-    }, [fetchOrders]),
+    }, [refreshOrders]),
   );
 
   // ==========================================
@@ -306,43 +623,153 @@ export default function OrdersPage() {
   // ==========================================
 
   const handlePayment = async (order: Order) => {
-    if (actionLock.current) return;
-    if (order.order_order_payment_method_id === 1) {
-      setActionError('Đơn hàng này sẽ được thanh toán khi nhận hàng.');
-      return;
-    }
+    if (!canPay(order) || actionLock.current || refreshing || error) return;
     actionLock.current = true;
     setPaymentLoading(order.order_id);
-    setActionError('');
+    let checkOnReturn = false;
     try {
-      const response = await axios.post<{ payUrl?: string }>(
-        PAYMENT_SERVICE_URL,
-        {
-          order_id: order.order_id,
-          payment_method_id: order.order_order_payment_method_id,
-        },
-        { timeout: 15000 },
-      );
-      const data = response.data;
-      if (!data.payUrl)
-        throw new Error('Không nhận được đường dẫn thanh toán.');
-      const url = new URL(data.payUrl);
-      if (url.protocol !== 'https:' && url.protocol !== 'http:')
+      const { userId } = await getStoredUser();
+      if (!focused.current) return;
+      if (!userId) {
+        router.replace('/customer/login');
+        return;
+      }
+      if (String(order.order_user_id) !== userId) {
+        checkOnReturn = true;
+        return;
+      }
+      const stored = await readPaymentAttempts(userId);
+      if (!focused.current) return;
+      if (stored.some((item) => item.orderId === order.order_id)) {
+        checkOnReturn = true;
+        return;
+      }
+
+      const data = await customerPaymentService.createPayment({
+        order_id: order.order_id,
+        payment_method_id: order.order_order_payment_method_id,
+      });
+      const code = data.transaction?.transaction_code?.trim();
+      if (
+        !code ||
+        data.payment?.order_id !== order.order_id ||
+        data.payment.method !==
+          (order.order_order_payment_method_id === 2 ? 'MOMO' : 'VNPAY')
+      ) {
+        throw new Error('Thông tin giao dịch trả về không khớp với đơn hàng.');
+      }
+      const attempt = {
+        orderId: order.order_id,
+        orderCode: order.order_code,
+        transactionCode: code,
+        methodId: order.order_order_payment_method_id,
+      };
+      await savePaymentAttempt(userId, attempt);
+      if (!focused.current || owner.current !== userId) return;
+      setAttempts((items) => [
+        ...items.filter((item) => item.transactionCode !== code),
+        attempt,
+      ]);
+      preferredOrder.current = order.order_id;
+      if (!data.payUrl || new URL(data.payUrl).protocol !== 'https:')
         throw new Error('Đường dẫn thanh toán không hợp lệ.');
-      await Linking.openURL(url.toString());
+      const browser = await WebBrowser.openBrowserAsync(data.payUrl);
+      // Android trả về ngay sau khi mở tab. AppState sẽ kiểm tra khi quay về.
+      checkOnReturn =
+        Platform.OS !== 'android' ||
+        browser.type !== 'opened' ||
+        AppState.currentState === 'active';
     } catch (err) {
-      setActionError(getErrorMessage(err, 'Không thể thực hiện thanh toán.'));
+      if (!focused.current) return;
+      const uncertain = isUncertainRequest(err);
+      showToast({
+        kind: 'error',
+        title: uncertain
+          ? 'Chưa thể xác nhận yêu cầu thanh toán'
+          : 'Không thể mở thanh toán',
+        message:
+          getErrorMessage(err, 'Vui lòng thử lại sau.') +
+          (uncertain
+            ? ' Hãy kiểm tra đơn hàng trước khi thử thanh toán lại.'
+            : ''),
+        action: {
+          label: 'Kiểm tra đơn hàng',
+          onPress: () => void refreshOrders(false, order.order_id),
+        },
+      });
     } finally {
       actionLock.current = false;
       setPaymentLoading(null);
+      if (checkOnReturn && focused.current)
+        void refreshOrders(false, order.order_id);
     }
   };
+
+  function paymentButton(order: Order) {
+    const attempt = attempts.find((item) => item.orderId === order.order_id);
+    if (!attempt && !canPay(order)) return null;
+    const busy = attempt && checking.includes(attempt.transactionCode);
+    const disabled = Boolean(
+      busy ||
+      paymentLoading !== null ||
+      cancelLoading ||
+      refreshing ||
+      (!attempt && error),
+    );
+    const label = attempt
+      ? busy
+        ? 'Đang kiểm tra…'
+        : 'Kiểm tra thanh toán'
+      : paymentLoading === order.order_id
+        ? 'Đang mở thanh toán…'
+        : order.order_order_payment_method_id === 2
+          ? 'Thanh toán qua MoMo'
+          : 'Thanh toán qua VNPAY';
+    return (
+      <View className="gap-1">
+        <Pressable
+          accessibilityRole="button"
+          disabled={disabled}
+          onPress={() =>
+            attempt
+              ? void refreshOrders(false, order.order_id)
+              : void handlePayment(order)
+          }
+          style={{ opacity: disabled ? 0.6 : 1 }}
+          className={
+            attempt
+              ? 'min-h-12 flex-row items-center justify-center gap-2 rounded-xl bg-amber-50 p-3'
+              : 'min-h-12 flex-row items-center justify-center gap-2 rounded-xl bg-teal-700 p-3'
+          }
+        >
+          <CreditCard size={16} color={attempt ? '#92400e' : '#fff'} />
+          <Text
+            className={
+              attempt
+                ? 'font-semibold text-amber-800'
+                : 'font-semibold text-white'
+            }
+          >
+            {label}
+          </Text>
+        </Pressable>
+        {attempt && !busy && (
+          <Text className="text-center text-xs text-slate-500">
+            {notes[attempt.transactionCode] ?? 'Giao dịch đang chờ xác nhận'}
+          </Text>
+        )}
+      </View>
+    );
+  }
 
   // ==========================================
   // CANCEL ORDER
   // ==========================================
 
   const canCancel = (order: Order) =>
+    !error &&
+    !refreshing &&
+    !attempts.some((item) => item.orderId === order.order_id) &&
     order.order_order_processing_status_id === 1 &&
     order.order_order_payment_status_id === 1;
 
@@ -356,11 +783,27 @@ export default function OrdersPage() {
       return;
     actionLock.current = true;
     // Bỏ qua response tải danh sách cũ đang chạy trước thao tác hủy.
-    loadRequest.current++;
+    checkRequest.current?.abort();
     setRefreshing(false);
     try {
       setCancelLoading(true);
-      setActionError('');
+      const { userId } = await getStoredUser();
+      if (!userId) {
+        router.replace('/customer/login');
+        return;
+      }
+      const stored = await readPaymentAttempts(userId);
+      if (!focused.current || userId !== String(cancelTarget.order_user_id))
+        return;
+      if (stored.some((item) => item.orderId === cancelTarget.order_id)) {
+        setCancelTarget(null);
+        showToast({
+          kind: 'warning',
+          title: 'Đơn hàng có giao dịch đang chờ',
+          message: 'Vui lòng kiểm tra kết quả thanh toán trước khi hủy đơn.',
+        });
+        return;
+      }
       const response = await customerOrderService.cancelOrder(
         cancelTarget.order_id,
       );
@@ -380,12 +823,28 @@ export default function OrdersPage() {
           : current,
       );
       setCancelTarget(null);
-      setActionError(response?.message || 'Hủy đơn hàng thành công.');
+      showToast({
+        kind: 'success',
+        title: 'Hủy đơn hàng thành công',
+        message: response?.message || `Đã hủy đơn #${cancelTarget.order_code}.`,
+      });
     } catch (err) {
-      setActionError(getErrorMessage(err, 'Không thể hủy đơn hàng.'));
+      showToast({
+        kind: 'error',
+        title: 'Không thể xác nhận hủy đơn',
+        message: getErrorMessage(err, 'Vui lòng thử lại.'),
+        action: {
+          label: 'Kiểm tra đơn hàng',
+          onPress: () => {
+            setCancelTarget(null);
+            void refreshOrders();
+          },
+        },
+      });
     } finally {
       actionLock.current = false;
       setCancelLoading(false);
+      if (focused.current) void refreshOrders();
     }
   };
 
@@ -415,7 +874,7 @@ export default function OrdersPage() {
           <RefreshControl
             refreshing={refreshing}
             onRefresh={() => {
-              if (!actionLock.current) void fetchOrders(false);
+              if (!actionLock.current) void refreshOrders();
             }}
             tintColor="#0f766e"
           />
@@ -448,25 +907,6 @@ export default function OrdersPage() {
           </View>
         </View>
 
-        {/* Action feedback */}
-        {!!actionError && (
-          <View className="mb-4 flex-row items-center gap-2 rounded-xl border border-teal-100 bg-teal-50 p-3">
-            <Text
-              accessibilityRole="alert"
-              className="flex-1 text-sm text-teal-800"
-            >
-              {actionError}
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Đóng thông báo"
-              onPress={() => setActionError('')}
-              className="h-11 w-11 items-center justify-center"
-            >
-              <X size={18} color="#115e59" />
-            </Pressable>
-          </View>
-        )}
         {!!error && (
           <View className="mb-4 rounded-xl border border-red-100 bg-red-50 p-4">
             <Text accessibilityRole="alert" className="text-sm text-red-700">
@@ -474,7 +914,7 @@ export default function OrdersPage() {
             </Text>
             <Pressable
               accessibilityRole="button"
-              onPress={() => void fetchOrders()}
+              onPress={() => void refreshOrders()}
               className="min-h-11 justify-center"
             >
               <Text className="font-semibold text-red-700">Thử lại</Text>
@@ -645,7 +1085,6 @@ export default function OrdersPage() {
                   accessibilityRole="button"
                   accessibilityLabel={`Xem chi tiết đơn ${order.order_code}`}
                   onPress={() => {
-                    setActionError('');
                     setSelectedOrder(order);
                   }}
                   className="min-h-12 items-center justify-center rounded-xl bg-teal-700 p-3"
@@ -654,13 +1093,13 @@ export default function OrdersPage() {
                     Xem chi tiết
                   </Text>
                 </Pressable>
+                {paymentButton(order)}
                 {canCancel(order) && (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={`Hủy đơn ${order.order_code}`}
                     disabled={cancelLoading || paymentLoading !== null}
                     onPress={() => {
-                      setActionError('');
                       setCancelTarget(order);
                     }}
                     className="min-h-12 items-center justify-center rounded-xl border border-rose-200 p-3"
@@ -755,14 +1194,6 @@ export default function OrdersPage() {
                   <Text className="mt-4 text-sm text-slate-500">
                     Sau khi hủy, đơn hàng sẽ không thể tiếp tục xử lý.
                   </Text>
-                  {!!actionError && (
-                    <Text
-                      accessibilityRole="alert"
-                      className="mt-3 text-sm text-red-600"
-                    >
-                      {actionError}
-                    </Text>
-                  )}
                   <Pressable
                     accessibilityRole="button"
                     disabled={cancelLoading}
@@ -788,6 +1219,7 @@ export default function OrdersPage() {
             )}
           </View>
         </View>
+        <CustomerToast />
       </Modal>
 
       {/* ORDER DETAIL MODAL */}
@@ -842,14 +1274,6 @@ export default function OrdersPage() {
                   </Pressable>
                 </View>
                 <ScrollView contentContainerStyle={{ padding: 20 }}>
-                  {!!actionError && (
-                    <Text
-                      accessibilityRole="alert"
-                      className="mb-4 rounded-xl bg-teal-50 p-3 text-sm text-teal-800"
-                    >
-                      {actionError}
-                    </Text>
-                  )}
                   {/* ORDER INFORMATION */}
                   <View className="flex-row items-center gap-2">
                     <ReceiptText size={16} color="#0f766e" />
@@ -1111,27 +1535,12 @@ export default function OrdersPage() {
                       </Text>
                     </View>
                     {selectedOrder.order_order_payment_status_id === 1 &&
-                      (selectedOrder.order_order_payment_method_id === 1 ? (
+                      selectedOrder.order_order_payment_method_id === 1 && (
                         <Text className="rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm text-blue-700">
                           Đơn hàng sẽ được thanh toán khi nhận hàng.
                         </Text>
-                      ) : (
-                        <Pressable
-                          accessibilityRole="button"
-                          disabled={paymentLoading !== null || cancelLoading}
-                          onPress={() => handlePayment(selectedOrder)}
-                          className={`min-h-12 items-center justify-center rounded-xl bg-teal-700 p-3 ${paymentLoading !== null ? 'opacity-60' : ''}`}
-                        >
-                          <Text className="text-sm font-semibold text-white">
-                            {paymentLoading === selectedOrder.order_id
-                              ? 'Đang mở thanh toán...'
-                              : selectedOrder.order_order_payment_method_id ===
-                                  2
-                                ? 'Thanh toán qua MoMo'
-                                : 'Thanh toán qua VNPay'}
-                          </Text>
-                        </Pressable>
-                      ))}
+                      )}
+                    {paymentButton(selectedOrder)}
                     <View className="flex-row flex-wrap justify-between gap-3 border-t border-slate-100 pt-3">
                       <Text className="text-sm text-slate-500">Tạm tính</Text>
                       <Text className="text-sm font-medium text-slate-800">
@@ -1239,6 +1648,7 @@ export default function OrdersPage() {
             )}
           </View>
         </View>
+        <CustomerToast />
       </Modal>
     </View>
   );

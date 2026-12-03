@@ -5,9 +5,10 @@ export const customerOrderService = {
   // CUSTOMR-SESSION
 
   // 1. (GET) ORDER-LIST
-  async getOrderList() {
+  async getOrderList(signal?: AbortSignal) {
     const response = await customerAxios.get(
       `${CUSTOMER_URLS.order}/order-list`,
+      { signal },
     );
     return response.data;
   },

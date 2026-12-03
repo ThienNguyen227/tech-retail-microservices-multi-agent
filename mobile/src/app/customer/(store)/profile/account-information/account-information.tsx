@@ -1,3 +1,4 @@
+import { CustomerToast, useCustomerToast } from '@/components/customer-toast';
 import {
   UserRound,
   Mail,
@@ -11,7 +12,6 @@ import {
   X,
   Save,
   RefreshCw,
-  Check,
 } from 'lucide-react-native';
 import { StoreScrollView } from '@/components/store-scroll-to-top';
 import { isAxiosError } from 'axios';
@@ -77,7 +77,9 @@ export default function AccountInformationScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const showToast = useCustomerToast();
+  const notifySuccess = (message: string) =>
+    showToast({ kind: 'success', title: 'Cập nhật thành công', message });
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formName, setFormName] = useState('');
@@ -115,23 +117,27 @@ export default function AccountInformationScreen() {
     return () => clearTimeout(timer);
   }, [loadProfile]);
 
+  const reportFormError = (message: string) => {
+    setFormError(message);
+    showToast({ kind: 'error', title: 'Không thể lưu thông tin', message });
+  };
+
   const startEditing = () => {
     if (!profile) return;
     setFormName(profile.user_name || '');
     setFormPhone(profile.user_phone || '');
     setFormError('');
-    setSuccess('');
     setEditing(true);
   };
 
   const saveProfile = async () => {
     const name = formName.trim();
     const phone = formPhone.trim();
-    if (!name) return setFormError('Vui lòng nhập họ và tên.');
+    if (!name) return reportFormError('Vui lòng nhập họ và tên.');
     if (name.length > 50)
-      return setFormError('Họ và tên không được vượt quá 50 ký tự.');
+      return reportFormError('Họ và tên không được vượt quá 50 ký tự.');
     if (phone && !/^[0-9]{10,11}$/.test(phone)) {
-      return setFormError('Số điện thoại phải gồm 10-11 chữ số.');
+      return reportFormError('Số điện thoại phải gồm 10-11 chữ số.');
     }
 
     setSaving(true);
@@ -153,7 +159,7 @@ export default function AccountInformationScreen() {
           : current,
       );
       setEditing(false);
-      setSuccess('Cập nhật thông tin tài khoản thành công!');
+      notifySuccess('Cập nhật thông tin tài khoản thành công!');
     } catch (requestError) {
       if (isAxiosError(requestError) && requestError.response?.status === 401) {
         clearAccessToken();
@@ -161,7 +167,7 @@ export default function AccountInformationScreen() {
         router.replace('/customer/login');
         return;
       }
-      setFormError(
+      reportFormError(
         errorMessage(requestError, 'Không thể cập nhật thông tin tài khoản.'),
       );
     } finally {
@@ -247,7 +253,6 @@ export default function AccountInformationScreen() {
               </Pressable>
             </View>
 
-            {success ? <Notice message={success} /> : null}
 
             <View className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
               <SectionHeader
@@ -332,6 +337,7 @@ export default function AccountInformationScreen() {
                   </View>
                 </View>
               </View>
+              <CustomerToast />
             </Modal>
           </View>
         ) : null}
@@ -649,23 +655,6 @@ function ErrorPanel({
           </Text>
         </View>
       </Pressable>
-    </View>
-  );
-}
-
-function Notice({ message }: { message: string }) {
-  return (
-    <View className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
-      <View className="flex-row items-center gap-2">
-        <Check size={16} color="#047857" />
-        <Text
-          style={{ flexShrink: 1 }}
-          className="text-sm font-medium text-emerald-700"
-        >
-          {' '}
-          {message}
-        </Text>
-      </View>
     </View>
   );
 }

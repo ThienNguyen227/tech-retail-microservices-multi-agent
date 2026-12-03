@@ -1,3 +1,4 @@
+import { CustomerToast, useCustomerToast } from '@/components/customer-toast';
 import {
   UserRound,
   CalendarDays,
@@ -107,7 +108,9 @@ export default function CustomerInformationScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const showToast = useCustomerToast();
+  const notifySuccess = (message: string) =>
+    showToast({ kind: 'success', title: 'Cập nhật thành công', message });
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [fullName, setFullName] = useState('');
@@ -162,26 +165,30 @@ export default function CustomerInformationScreen() {
     return () => clearTimeout(timer);
   }, [loadProfile]);
 
+  const reportFormError = (message: string) => {
+    setFormError(message);
+    showToast({ kind: 'error', title: 'Không thể lưu thông tin', message });
+  };
+
   const startEditing = () => {
     if (!profile) return;
     setFullName(profile.customer_full_name || '');
     setDateOfBirth(profile.customer_date_of_birth?.slice(0, 10) || '');
     setGender(profile.customer_gender || '');
     setFormError('');
-    setSuccess('');
     setEditing(true);
   };
 
   const saveProfile = async () => {
     const name = fullName.trim();
-    if (!name) return setFormError('Họ và tên không được để trống.');
+    if (!name) return reportFormError('Họ và tên không được để trống.');
     if (name.length > 100)
-      return setFormError('Họ và tên không được vượt quá 100 ký tự.');
-    if (!dateOfBirth) return setFormError('Vui lòng nhập ngày sinh.');
+      return reportFormError('Họ và tên không được vượt quá 100 ký tự.');
+    if (!dateOfBirth) return reportFormError('Vui lòng nhập ngày sinh.');
     if (dateOfBirth > new Date().toISOString().slice(0, 10))
-      return setFormError('Ngày sinh không được lớn hơn ngày hiện tại.');
+      return reportFormError('Ngày sinh không được lớn hơn ngày hiện tại.');
     if (!['MALE', 'FEMALE', 'OTHER'].includes(gender))
-      return setFormError('Vui lòng chọn giới tính.');
+      return reportFormError('Vui lòng chọn giới tính.');
 
     setSaving(true);
     setFormError('');
@@ -192,10 +199,10 @@ export default function CustomerInformationScreen() {
         customer_gender: gender,
       });
       setEditing(false);
-      setSuccess('Cập nhật thông tin khách hàng thành công!');
+      notifySuccess('Cập nhật thông tin khách hàng thành công!');
       await loadProfile();
     } catch (requestError) {
-      setFormError(
+      reportFormError(
         errorMessage(requestError, 'Không thể cập nhật thông tin khách hàng.'),
       );
     } finally {
@@ -209,10 +216,11 @@ export default function CustomerInformationScreen() {
       !addressForm.ward.trim() ||
       !addressForm.province.trim()
     ) {
-      Alert.alert(
-        'Thiếu thông tin',
-        'Vui lòng nhập đầy đủ địa chỉ, phường/xã và tỉnh/thành phố.',
-      );
+      showToast({
+        kind: 'error',
+        title: 'Thiếu thông tin',
+        message: 'Vui lòng nhập đầy đủ địa chỉ, phường/xã và tỉnh/thành phố.',
+      });
       return;
     }
     setAddressSaving(true);
@@ -230,17 +238,18 @@ export default function CustomerInformationScreen() {
         );
       else await customerCustomerService.createCustomerAddress(payload);
       setAddressForm(null);
-      setSuccess(
+      notifySuccess(
         addressForm.id
           ? 'Cập nhật địa chỉ thành công!'
           : 'Thêm địa chỉ thành công!',
       );
       await loadProfile();
     } catch (requestError) {
-      Alert.alert(
-        'Không thể lưu địa chỉ',
-        errorMessage(requestError, 'Vui lòng thử lại.'),
-      );
+      showToast({
+        kind: 'error',
+        title: 'Không thể lưu địa chỉ',
+        message: errorMessage(requestError, 'Vui lòng thử lại.'),
+      });
     } finally {
       setAddressSaving(false);
     }
@@ -255,13 +264,14 @@ export default function CustomerInformationScreen() {
         onPress: async () => {
           try {
             await customerCustomerService.deleteCustomerAddress(id);
-            setSuccess('Xóa địa chỉ thành công!');
+            notifySuccess('Xóa địa chỉ thành công!');
             await loadProfile();
           } catch (requestError) {
-            Alert.alert(
-              'Không thể xóa địa chỉ',
-              errorMessage(requestError, 'Vui lòng thử lại.'),
-            );
+            showToast({
+              kind: 'error',
+              title: 'Không thể xóa địa chỉ',
+              message: errorMessage(requestError, 'Vui lòng thử lại.'),
+            });
           }
         },
       },
@@ -340,7 +350,6 @@ export default function CustomerInformationScreen() {
                 </View>
               </Pressable>
             </View>
-            {success ? <Notice message={success} /> : null}
             {!editing ? (
               <View className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
                 <SectionHeader
@@ -557,6 +566,7 @@ export default function CustomerInformationScreen() {
             </View>
           </View>
         </View>
+        <CustomerToast />
       </Modal>
 
       {/* POPUP THÊM / CHỈNH SỬA ĐỊA CHỈ */}
@@ -599,6 +609,7 @@ export default function CustomerInformationScreen() {
             </View>
           </View>
         </View>
+        <CustomerToast />
       </Modal>
     </View>
   );
@@ -1114,23 +1125,6 @@ function ErrorPanel({
           </Text>
         </View>
       </Pressable>
-    </View>
-  );
-}
-
-function Notice({ message }: { message: string }) {
-  return (
-    <View className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
-      <View className="flex-row items-center gap-2">
-        <Check size={16} color="#047857" />
-        <Text
-          style={{ flexShrink: 1 }}
-          className="text-sm font-medium text-emerald-700"
-        >
-          {' '}
-          {message}
-        </Text>
-      </View>
     </View>
   );
 }
