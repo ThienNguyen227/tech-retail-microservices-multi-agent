@@ -38,6 +38,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as WebBrowser from 'expo-web-browser';
+import { WebView } from 'react-native-webview';
 import { CustomerToast, useCustomerToast } from '@/components/customer-toast';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { isAxiosError } from 'axios';
@@ -474,6 +475,149 @@ async function verifyPayment(
   return signal.aborted ? undefined : outcome;
 }
 
+type PaymentCheckout = {
+  payUrl: string;
+  orderId: number;
+} & (
+  | { method: 'VNPAY'; returnUrl: URL }
+  | { method: 'MOMO'; transactionCode: string }
+);
+
+function getVnpayReturnUrl(payUrl: URL) {
+  const value = payUrl.searchParams.get('vnp_ReturnUrl');
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    return ['https:', 'http:'].includes(url.protocol) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+function isVnpayReturn(location: string, expected: URL) {
+  try {
+    const url = new URL(location);
+    if (url.origin !== expected.origin || url.pathname !== expected.pathname) {
+      return false;
+    }
+    return Array.from(expected.searchParams).every(([key, value]) =>
+      url.searchParams.getAll(key).includes(value),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isMomoReturn(location: string, transactionCode: string) {
+  try {
+    const url = new URL(location);
+    // payUrl của MoMo không chứa redirectUrl. FE nhận kết quả ở /customer/order.
+    const { searchParams } = url;
+    return (
+      ['http:', 'https:'].includes(url.protocol) &&
+      url.pathname.replace(/\/$/, '') === '/customer/order' &&
+      searchParams.has('resultCode') &&
+      (searchParams.get('orderId') || searchParams.get('requestId')) ===
+        transactionCode
+    );
+  } catch {
+    return false;
+  }
+}
+
+function PaymentWebView({
+  checkout,
+  onClose,
+  onOpenBrowser,
+}: {
+  checkout: PaymentCheckout;
+  onClose: () => void;
+  onOpenBrowser: () => void;
+}) {
+  const insets = useSafeAreaInsets();
+  const [loadError, setLoadError] = useState(false);
+  const providerName = checkout.method === 'MOMO' ? 'MoMo' : 'VNPAY';
+
+  const handleReturn = (url: string) => {
+    const returned =
+      checkout.method === 'MOMO'
+        ? isMomoReturn(url, checkout.transactionCode)
+        : isVnpayReturn(url, checkout.returnUrl);
+    if (!returned) return false;
+    // URL quay về chỉ đóng trang thanh toán. Kết quả do Payment Service xác nhận.
+    onClose();
+    return true;
+  };
+
+  return (
+    <View
+      className="flex-1 bg-white"
+      style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}
+    >
+      <View className="flex-row items-center justify-between gap-2 border-b border-slate-200 bg-teal-50 px-4 py-2">
+        <Text
+          accessibilityRole="header"
+          className="flex-1 font-bold text-slate-800"
+        >
+          Thanh toán qua {providerName}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Đóng trang thanh toán"
+          onPress={onClose}
+          className="h-11 w-11 items-center justify-center"
+        >
+          <X size={20} color="#334155" />
+        </Pressable>
+      </View>
+      {loadError ? (
+        <View className="flex-1 items-center justify-center gap-3 p-6">
+          <Text className="text-center text-slate-700">
+            Trình duyệt trong app không mở được bước này của {providerName}.
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={onOpenBrowser}
+            className="min-h-11 justify-center rounded-xl bg-teal-700 px-4"
+          >
+            <Text className="font-semibold text-white">Mở bằng trình duyệt</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <WebView
+          source={{ uri: checkout.payUrl }}
+          originWhitelist={['*']}
+          mixedContentMode="never"
+          allowFileAccess={false}
+          startInLoadingState
+          onShouldStartLoadWithRequest={({ url, isTopFrame }) => {
+            if (Platform.OS !== 'ios' || isTopFrame !== false) {
+              if (handleReturn(url)) return false;
+            }
+            if (url === 'about:blank' || url.startsWith('https://')) return true;
+            if (Platform.OS !== 'ios' || isTopFrame !== false) setLoadError(true);
+            return false;
+          }}
+          onNavigationStateChange={({ url }) => {
+            handleReturn(url);
+          }}
+          onError={({ nativeEvent }) => {
+            if (!handleReturn(nativeEvent.url)) setLoadError(true);
+          }}
+          onOpenWindow={({ nativeEvent }) => {
+            if (!handleReturn(nativeEvent.targetUrl)) setLoadError(true);
+          }}
+          renderLoading={() => (
+            <View className="absolute inset-0 items-center justify-center bg-white">
+              <ActivityIndicator size="large" color="#0f766e" />
+            </View>
+          )}
+        />
+      )}
+    </View>
+  );
+}
+
 // ==========================================
 // COMPONENT
 // ==========================================
@@ -487,6 +631,7 @@ export default function OrdersPage() {
   const owner = useRef<string | null>(null);
   const preferredOrder = useRef<number | null>(null);
   const actionLock = useRef(false);
+  const activeCheckout = useRef<PaymentCheckout | null>(null);
 
   const [orders, setOrders] = useState<Order[]>([]);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
@@ -496,6 +641,7 @@ export default function OrdersPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [cancelLoading, setCancelLoading] = useState(false);
   const [paymentLoading, setPaymentLoading] = useState<number | null>(null);
+  const [paymentCheckout, setPaymentCheckout] = useState<PaymentCheckout | null>(null);
   const [error, setError] = useState('');
   const [attempts, setAttempts] = useState<PaymentAttempt[]>([]);
   const [checking, setChecking] = useState<string[]>([]);
@@ -658,8 +804,11 @@ export default function OrdersPage() {
       focused.current = true;
       void refreshOrders(true);
       const subscription = AppState.addEventListener('change', (state) => {
-        if (state === 'active') void refreshOrders();
-        else checkRequest.current?.abort();
+        if (state === 'active') {
+          if (!activeCheckout.current) void refreshOrders();
+        } else {
+          checkRequest.current?.abort();
+        }
       });
       return () => {
         focused.current = false;
@@ -673,8 +822,47 @@ export default function OrdersPage() {
   // PAYMENT
   // ==========================================
 
+  function closeCheckout(checkout: PaymentCheckout) {
+    if (activeCheckout.current !== checkout) return;
+    activeCheckout.current = null;
+    setPaymentCheckout(null);
+    void refreshOrders(false, checkout.orderId);
+  }
+
+  async function openCheckoutInBrowser(checkout: PaymentCheckout) {
+    if (actionLock.current || activeCheckout.current !== checkout) return;
+    actionLock.current = true;
+    setPaymentLoading(checkout.orderId);
+    try {
+      await WebBrowser.openBrowserAsync(checkout.payUrl);
+      if (activeCheckout.current === checkout) {
+        activeCheckout.current = null;
+        setPaymentCheckout(null);
+      }
+    } catch {
+      showToast({
+        kind: 'error',
+        title: 'Không thể mở trình duyệt',
+        message: 'Bạn có thể quay lại Đơn hàng để kiểm tra giao dịch.',
+      });
+    } finally {
+      actionLock.current = false;
+      setPaymentLoading(null);
+      if (!activeCheckout.current && AppState.currentState === 'active') {
+        void refreshOrders(false, checkout.orderId);
+      }
+    }
+  }
+
   const handlePayment = async (order: Order) => {
-    if (!canPay(order) || actionLock.current || refreshing || error) return;
+    if (
+      !canPay(order) ||
+      actionLock.current ||
+      activeCheckout.current ||
+      refreshing ||
+      error
+    )
+      return;
     actionLock.current = true;
     setPaymentLoading(order.order_id);
     let checkOnReturn = false;
@@ -722,8 +910,25 @@ export default function OrdersPage() {
         attempt,
       ]);
       preferredOrder.current = order.order_id;
-      if (!data.payUrl || new URL(data.payUrl).protocol !== 'https:')
+      if (!data.payUrl) throw new Error('Đường dẫn thanh toán không hợp lệ.');
+      const payUrl = new URL(data.payUrl);
+      if (payUrl.protocol !== 'https:')
         throw new Error('Đường dẫn thanh toán không hợp lệ.');
+      if (Platform.OS !== 'web') {
+        const returnUrl =
+          attempt.methodId === 3 ? getVnpayReturnUrl(payUrl) : null;
+        const details = { payUrl: data.payUrl, orderId: order.order_id };
+        const checkout: PaymentCheckout | null =
+          attempt.methodId === 2
+            ? { ...details, method: 'MOMO', transactionCode: code }
+            : returnUrl && { ...details, method: 'VNPAY', returnUrl };
+        if (checkout) {
+          checkRequest.current?.abort();
+          activeCheckout.current = checkout;
+          setPaymentCheckout(checkout);
+          return;
+        }
+      }
       const browser = await WebBrowser.openBrowserAsync(data.payUrl);
       // Android trả về ngay sau khi mở tab. AppState sẽ kiểm tra khi quay về.
       checkOnReturn =
@@ -1343,16 +1548,30 @@ export default function OrdersPage() {
 
       {/* ORDER DETAIL MODAL */}
       <Modal
-        visible={selectedOrder !== null}
+        visible={selectedOrder !== null || paymentCheckout !== null}
         transparent
         animationType="slide"
         onRequestClose={() => {
-          if (paymentLoading === null) setSelectedOrder(null);
+          if (paymentLoading !== null) return;
+          if (paymentCheckout) closeCheckout(paymentCheckout);
+          else setSelectedOrder(null);
         }}
         statusBarTranslucent
         navigationBarTranslucent
       >
-        <View className="flex-1 bg-slate-950/50">
+        {paymentCheckout && (
+          <PaymentWebView
+            checkout={paymentCheckout}
+            onClose={() => {
+              if (paymentLoading === null) closeCheckout(paymentCheckout);
+            }}
+            onOpenBrowser={() => void openCheckoutInBrowser(paymentCheckout)}
+          />
+        )}
+        <View
+          className="flex-1 bg-slate-950/50"
+          style={paymentCheckout ? { display: 'none' } : undefined}
+        >
           <View
             className="flex-1 justify-end"
             style={{ paddingTop: insets.top + 16 }}
