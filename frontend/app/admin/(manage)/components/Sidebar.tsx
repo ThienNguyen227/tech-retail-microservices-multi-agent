@@ -82,6 +82,11 @@ const menuItems = [
     ],
   },
   {
+    title: "Quản lý chi nhánh",
+    href: "/admin/manage-branch",
+    icon: Store,
+  },
+  {
     title: "Quản lý kho hàng",
     href: "/admin/manage-inventory",
     icon: Warehouse,
