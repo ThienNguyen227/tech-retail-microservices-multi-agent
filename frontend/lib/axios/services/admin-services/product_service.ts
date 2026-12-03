@@ -252,6 +252,33 @@ export const adminProductService = {
     return response.data;
   },
 
+  // ======================================== PRODUCT VARIANT MODULE ======================================== //
+
+  // 1. (POST) CREATE PRODUCT VARIANT
+  async createProductVariant(
+    productId: string,
+    payload: CreateProductVariantPayload,
+  ) {
+    const response = await adminAxios.post(
+      `${PRODUCT_SERVICE_URL}/product/${encodeURIComponent(productId)}/variant`,
+      payload,
+    );
+
+    return response.data;
+  },
+
+  // 2. (DELETE) DELETE PRODUCT VARIANT
+  async deleteProductVariant(
+    productId: string,
+    sku: string,
+  ) {
+    const response = await adminAxios.delete(
+      `${PRODUCT_SERVICE_URL}/product/${encodeURIComponent(productId)}/variant/${encodeURIComponent(sku)}`,
+    );
+
+    return response.data;
+  },
+
   // ======================================== CATEGORY MODULE ======================================== //
 
   // 1. (GET) CATEGORY-LIST

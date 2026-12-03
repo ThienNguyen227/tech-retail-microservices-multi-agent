@@ -5,7 +5,7 @@ import type { FormEvent } from "react";
 import Link from "next/link";
 import { Eye, X, Package, Info, Layers3, Settings2, Search, Loader2, AlertCircle, ChevronDown, BatteryCharging, Cable, Camera, Cpu, Laptop, MemoryStick, Monitor, Shield, Smartphone, Wifi, Pencil, UploadCloud, Trash2, Save, CheckCircle2, Plus } from "lucide-react";
 import { adminProductService } from "@/lib/axios/services/admin-services/product_service";
-import type { UpdateProductPayload, UpdateProductVariantPayload, SpecificationValue as SpecificationPayloadValue } from "@/lib/axios/services/admin-services/product_service";
+import type { CreateProductVariantPayload, UpdateProductPayload, UpdateProductVariantPayload, SpecificationValue as SpecificationPayloadValue } from "@/lib/axios/services/admin-services/product_service";
 
 // ============================================================
 // 1. TYPES
@@ -967,14 +967,115 @@ function ProductToast({ message, onClose, error = false, insideDialog = false }:
 // 3.5. EDIT FORM - LAZY UPLOAD, PATCH & RETRY
 // ============================================================
 
-function ProductEditForm({ product, kind, brands, discard, setDiscard, onBusyChange, onClose, onSaved }: { product: ProductDetail; kind: EditableKind; brands: BrandOption[]; discard: boolean; setDiscard: (value: boolean) => void; onBusyChange: (busy: boolean) => void; onClose: () => void; onSaved: (message: string) => void }) {
-  const [draft, setDraft] = useState(() => makeProductDraft(product));
+// ============================================================
+// 3.5.1. CREATE / DELETE VARIANT - IMMEDIATE API ACTIONS
+// ============================================================
+
+type NewVariantDraft = {
+  sku: string; slug: string; color: string; colorSlug: string;
+  storage: string; ram: string; ssd: string; price: string;
+  images: DraftImage[];
+};
+
+function emptyVariantDraft(): NewVariantDraft {
+  return { sku: "", slug: "", color: "", colorSlug: "", storage: "", ram: "", ssd: "", price: "", images: [] };
+}
+
+function variantSlug(value: string) {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/gi, "d").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+function buildNewVariant(product: ProductDetail, kind: EditableKind, draft: NewVariantDraft): CreateProductVariantPayload {
+  function required(value: string, label: string, max = 250) {
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.length > max) throw new Error(`${label} phải có từ 1 đến ${max} ký tự.`);
+    return trimmed;
+  }
+  function validSlug(value: string, label: string) {
+    const slug = required(value, label);
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) throw new Error(`${label} chỉ gồm chữ thường, số và dấu gạch ngang.`);
+    return slug;
+  }
+  if (product.variants.length >= 200) throw new Error("Sản phẩm chỉ hỗ trợ tối đa 200 biến thể.");
+  const sku = required(draft.sku, "SKU", 200);
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(sku)) throw new Error("SKU chỉ chứa chữ, số, dấu chấm, gạch ngang hoặc gạch dưới.");
+  const slug = validSlug(draft.slug, "Slug biến thể");
+  if (product.variants.some((item) => item.sku === sku || item.slug === slug)) throw new Error("SKU hoặc slug biến thể đã tồn tại trong sản phẩm.");
+  if (draft.images.length < 1 || draft.images.length > 20) throw new Error("Biến thể cần từ 1 đến 20 ảnh.");
+  return {
+    sku, slug, color: required(draft.color, "Màu sắc"), colorSlug: validSlug(draft.colorSlug, "Slug màu"),
+    price: parseNonnegativeInteger(draft.price.trim(), "Giá bán"), images: [],
+    ...(kind === "laptop" ? { ram: required(draft.ram, "RAM"), ssd: required(draft.ssd, "SSD") } : { storage: required(draft.storage, "Dung lượng lưu trữ") }),
+  };
+}
+
+// Đồng bộ theo SKU, không dựa vào index cũ sau khi $push / $pull.
+// Giữ lại giá và ảnh đang chỉnh sửa của các SKU còn tồn tại.
+function reconcileVariantDrafts(previous: ProductDetail, next: ProductDetail, draft: ProductDraft): ProductDraft {
+  const previousBySku = new Map(previous.variants.map((variant, index) => [variant.sku, { variant, edited: draft.variants[index] }]));
+  const fresh = makeProductDraft(next);
+  return {
+    ...draft,
+    variants: next.variants.map((variant, index) => {
+      const prior = previousBySku.get(variant.sku);
+      const nextDraft = fresh.variants[index];
+      if (!prior?.edited) return nextDraft;
+      return {
+        price: prior.edited.price !== String(prior.variant.price ?? "") ? prior.edited.price : nextDraft.price,
+        images: !sameDraftImages(prior.edited.images, Array.isArray(prior.variant.images) ? prior.variant.images : []) ? prior.edited.images : nextDraft.images,
+      };
+    }),
+  };
+}
+
+function NewVariantEditor({ product, kind, value, onChange, onFiles, onRemove, onCancel, onCreate, busy }: {
+  product: ProductDetail; kind: EditableKind; value: NewVariantDraft;
+  onChange: (patch: Partial<NewVariantDraft>) => void; onFiles: (files: File[]) => void;
+  onRemove: (index: number) => void; onCancel: () => void; onCreate: () => void; busy: boolean;
+}) {
+  function generateIdentifiers() {
+    const colorSlug = variantSlug(value.color);
+    const config = kind === "laptop" ? [value.ram, value.ssd] : [value.storage];
+    const slug = variantSlug([product.slug, ...config, colorSlug].join("-"));
+    onChange({ colorSlug, slug, sku: slug.toUpperCase() });
+  }
+  const fields: { key: "color" | "colorSlug" | "sku" | "slug" | "storage" | "ram" | "ssd" | "price"; label: string; placeholder: string; max: number }[] = [
+    { key: "color", label: "Màu sắc", placeholder: "Bạc", max: 250 },
+    ...(kind === "laptop" ? [{ key: "ram" as const, label: "RAM", placeholder: "16GB", max: 250 }, { key: "ssd" as const, label: "SSD", placeholder: "512GB", max: 250 }] : [{ key: "storage" as const, label: "Dung lượng lưu trữ", placeholder: "256GB", max: 250 }]),
+    { key: "price", label: "Giá bán (VNĐ)", placeholder: "19990000", max: 16 },
+    { key: "colorSlug", label: "Slug màu", placeholder: "bac", max: 250 },
+    { key: "sku", label: "SKU", placeholder: "MODEL-256GB-BAC", max: 200 },
+    { key: "slug", label: "Slug biến thể", placeholder: "model-256gb-bac", max: 250 },
+  ];
+  return <section className="space-y-4 rounded-2xl border border-blue-200 bg-white p-4 shadow-sm sm:p-5" aria-labelledby="new-variant-title">
+    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+      <div><h3 id="new-variant-title" className="flex items-center gap-2 font-semibold text-blue-800"><Plus className="h-5 w-5" />Thêm biến thể mới</h3><p className="mt-1 text-sm text-slate-500">Nhập cấu hình, giá bán và hình ảnh cho SKU mới.</p></div>
+      <button type="button" disabled={busy} onClick={generateIdentifiers} className={BUTTON_CLASS}>Tạo SKU & slug</button>
+    </div>
+    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{fields.map(({ key, label, placeholder, max }) => <label key={key} className="block min-w-0"><span className={EDIT_LABEL_CLASS}>{label} <span className="text-red-500">*</span></span><input type="text" inputMode={key === "price" ? "numeric" : undefined} maxLength={max} value={value[key]} onChange={(event) => onChange({ [key]: event.target.value })} placeholder={placeholder} className={INPUT_CLASS} /></label>)}</div>
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4"><div><h4 className="text-sm font-semibold text-slate-800">Hình ảnh ({value.images.length}/20)</h4><p className="mt-1 text-xs text-slate-500">PNG, JPEG, WebP · tối đa 5 MB mỗi ảnh.</p></div><ImagePicker label="Chọn ảnh biến thể" multiple disabled={busy || value.images.length >= 20} onFiles={onFiles} /></div>
+    {value.images.length ? <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">{value.images.map((image, index) => <div key={image.key} className="min-w-0 space-y-2 rounded-xl border border-slate-200 p-2"><DraftImagePreview image={image} name={`${product.name} - ảnh ${index + 1}`} kind={kind} className="h-28 w-full sm:h-36" /><div className="flex items-center justify-between gap-2"><span className="truncate text-xs text-slate-500">{image.type === "new" ? image.file.name : image.name}</span><button type="button" disabled={busy} aria-label={`Bỏ ảnh ${index + 1}`} onClick={() => onRemove(index)} className="rounded-lg p-2 text-red-600 hover:bg-red-50"><Trash2 className="h-4 w-4" /></button></div></div>)}</div> : <p className="rounded-xl border border-dashed border-slate-200 p-5 text-center text-sm text-slate-500">Chưa chọn ảnh biến thể.</p>}
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4"><p className="max-w-md text-xs leading-5 text-slate-500">Biến thể được thêm ngay khi xác nhận. Các chỉnh sửa khác vẫn chờ Lưu thay đổi.</p><div className="flex flex-wrap gap-2"><button type="button" disabled={busy} className={BUTTON_CLASS} onClick={onCancel}>Hủy thêm</button><button type="button" disabled={busy} onClick={onCreate} className={PRIMARY_CLASS}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}Thêm biến thể</button></div></div>
+  </section>;
+}
+
+function ProductEditForm({ product: initialProduct, kind, brands, discard, setDiscard, onBusyChange, onClose, onSaved, onVariantsChanged }: { product: ProductDetail; kind: EditableKind; brands: BrandOption[]; discard: boolean; setDiscard: (value: boolean) => void; onBusyChange: (busy: boolean) => void; onClose: () => void; onSaved: (message: string) => void; onVariantsChanged: () => void }) {
+  const [product, setProduct] = useState(initialProduct);
+  const [draft, setDraft] = useState(() => makeProductDraft(initialProduct));
+  const [newVariant, setNewVariant] = useState<NewVariantDraft | null>(null);
+  const [deleteSku, setDeleteSku] = useState<string | null>(null);
+  const variantActionOpen = newVariant !== null || deleteSku !== null;
+  const variantActionRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (variantActionOpen) variantActionRef.current?.scrollIntoView({ block: "nearest", behavior: "auto" });
+  }, [variantActionOpen]);
   const [tab, setTab] = useState<DetailTab>("overview");
   const [keyword, setKeyword] = useState("");
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
-  const [toast, setToast] = useState<{ message: string; key: number } | null>(null);
+  const [toast, setToast] = useState<{ message: string; key: number; error?: boolean } | null>(null);
   const busyRef = useRef(false);
   const serial = useRef(0);
   const previewUrls = useRef(new Set<string>());
@@ -989,7 +1090,7 @@ function ProductEditForm({ product, kind, brands, discard, setDiscard, onBusyCha
 
   function reportError(message: string) {
     setError(message);
-    setToast({ message, key: ++serial.current });
+    setToast({ message, key: ++serial.current, error: true });
   }
 
   function makeNewImages(files: File[]): DraftImage[] {
@@ -1047,9 +1148,113 @@ function ProductEditForm({ product, kind, brands, discard, setDiscard, onBusyCha
     updateVariant(index, { images: images.filter((_, i) => i !== imageIndex) });
   }
 
+  function cancelNewVariant() {
+    if (busyRef.current) return;
+    newVariant?.images.forEach(releaseImage);
+    setNewVariant(null);
+    setError("");
+  }
+
+  function addNewVariantImages(files: File[]) {
+    if (busyRef.current || !newVariant) return;
+    if (newVariant.images.length + files.length > 20) { reportError("Mỗi biến thể được lưu tối đa 20 ảnh."); return; }
+    try {
+      const added = makeNewImages(files);
+      setNewVariant((old) => old ? { ...old, images: [...old.images, ...added] } : old);
+      setError("");
+    } catch (err) { reportError(getErrorMessage(err)); }
+  }
+
+  function removeNewVariantImage(index: number) {
+    if (busyRef.current || !newVariant) return;
+    const image = newVariant.images[index];
+    if (image) releaseImage(image);
+    setNewVariant((old) => old ? { ...old, images: old.images.filter((_, i) => i !== index) } : old);
+  }
+
+  // API trả về snapshot mới, không thay thế các trường thông tin chung đang chỉnh sửa.
+  async function applyVariantResult(data: unknown, message: string, deletedSku?: string) {
+    function readVariants(value: unknown): ProductVariant[] | null {
+      if (!value || typeof value !== "object") return null;
+      const row = value as Partial<ProductDetail>;
+      if (row._id !== product._id || !Array.isArray(row.variants) || !row.variants.length) return null;
+      if (!row.variants.every((item) => item && typeof item.sku === "string" && item.sku && Number.isSafeInteger(item.price) && item.price >= 0 && Array.isArray(item.images) && item.images.every((image) => typeof image === "string"))) return null;
+      if (new Set(row.variants.map((item) => item.sku)).size !== row.variants.length) return null;
+      return row.variants;
+    }
+    let variants = readVariants(data);
+    if (!variants) {
+      // Tương thích nếu response chỉ trả message thay vì danh sách biến thể.
+      try {
+        const detail = await adminProductService.getProductDetail(product._id);
+        variants = detail?.success === true ? readVariants(detail.data) : null;
+      } catch { /* API thao tác đã thành công, chỉ lỗi đồng bộ. */ }
+    }
+    onVariantsChanged();
+    if (!variants) {
+      // Không cho phép tiếp tục sửa theo index cũ khi dữ liệu không đồng bộ.
+      onSaved(`${message} Không thể đồng bộ chi tiết; vui lòng mở lại sản phẩm. Các chỉnh sửa khác chưa được lưu.`);
+      return;
+    }
+    const prices = variants.map((item) => item.price);
+    const next = { ...product, variants, variantCount: variants.length, minPrice: Math.min(...prices), maxPrice: Math.max(...prices) };
+    const nextDraft = reconcileVariantDrafts(product, next, draft);
+    // Giải phóng preview không còn được dùng sau khi xóa hoặc đồng bộ.
+    const retained = new Set(nextDraft.variants.flatMap((item) => item.images));
+    draft.variants.forEach((item) => item.images.forEach((image) => { if (!retained.has(image)) releaseImage(image); }));
+    if (deletedSku) setDeleteSku(null);
+    setProduct(next);
+    setDraft(nextDraft);
+    setToast({ message, key: ++serial.current });
+  }
+
+  async function handleCreateVariant() {
+    if (busyRef.current || !newVariant || deleteSku || discard) return;
+    setError(""); setToast(null);
+    let payload: CreateProductVariantPayload;
+    try { payload = buildNewVariant(product, kind, newVariant); }
+    catch (err) { reportError(getErrorMessage(err, "Dữ liệu biến thể không hợp lệ.")); return; }
+    busyRef.current = true; onBusyChange(true); setBusy(true);
+    try {
+      for (const image of newVariant.images) {
+        if (image.type === "stored") { payload.images.push(image.name); continue; }
+        const cached = uploadedFiles.current.get(image.file);
+        if (cached) { payload.images.push(cached); continue; }
+        setProgress(`Đang tải ảnh ${payload.images.length + 1}/${newVariant.images.length}...`);
+        const response = await adminProductService.uploadProductImage(product._id, image.file);
+        const fileName = response?.data?.fileName;
+        if (response?.success !== true || typeof fileName !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,180}\.webp$/i.test(fileName)) throw new Error(response?.message || "API upload không trả về tên ảnh hợp lệ.");
+        uploadedFiles.current.set(image.file, fileName);
+        payload.images.push(fileName);
+      }
+      setProgress("Đang thêm biến thể...");
+      const response = await adminProductService.createProductVariant(product._id, payload);
+      if (response?.success !== true) throw new Error(response?.message || "Không thể thêm biến thể.");
+      newVariant.images.forEach(releaseImage);
+      setNewVariant(null);
+      setKeyword("");
+      await applyVariantResult(response.data, response.message || "Thêm biến thể thành công.");
+    } catch (err) { reportError(getErrorMessage(err, "Không thể thêm biến thể.")); }
+    finally { busyRef.current = false; onBusyChange(false); setBusy(false); setProgress(""); }
+  }
+
+  async function handleDeleteVariant() {
+    if (busyRef.current || !deleteSku || newVariant || discard) return;
+    if (product.variants.length <= 1) { reportError("Không thể xóa biến thể cuối cùng của sản phẩm."); return; }
+    if (product.variants.filter((item) => item.sku === deleteSku).length !== 1) { reportError("SKU không tồn tại hoặc bị trùng. Vui lòng mở lại sản phẩm."); return; }
+    setError(""); setToast(null);
+    busyRef.current = true; onBusyChange(true); setBusy(true); setProgress("Đang xóa biến thể...");
+    try {
+      const response = await adminProductService.deleteProductVariant(product._id, deleteSku);
+      if (response?.success !== true) throw new Error(response?.message || "Không thể xóa biến thể.");
+      await applyVariantResult(response.data, response.message || "Xóa biến thể thành công.", deleteSku);
+    } catch (err) { reportError(getErrorMessage(err, "Không thể xóa biến thể.")); }
+    finally { busyRef.current = false; onBusyChange(false); setBusy(false); setProgress(""); }
+  }
+
   async function handleSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busyRef.current) return;
+    if (busyRef.current || variantActionOpen) return;
     setError(""); setToast(null); setDiscard(false);
     let plan: ReturnType<typeof buildProductUpdatePlan>;
     try { plan = buildProductUpdatePlan(product, draft, kind, compatibleBrands); } catch (err) { reportError(getErrorMessage(err, "Dữ liệu cập nhật không hợp lệ.")); return; }
@@ -1097,25 +1302,30 @@ function ProductEditForm({ product, kind, brands, discard, setDiscard, onBusyCha
   const normalized = keyword.trim().toLocaleLowerCase("vi");
   const visibleVariants = product.variants.map((variant, index) => ({ variant, index })).filter(({ variant }) => !normalized || [variant.sku, variant.color, variant.storage, variant.ram, variant.ssd].some((value) => value?.toLocaleLowerCase("vi").includes(normalized)));
   return <form onSubmit={handleSave} noValidate className="flex min-h-0 flex-1 flex-col overflow-hidden">
-    {toast && <ProductToast key={toast.key} message={toast.message} error insideDialog onClose={() => setToast(null)} />}
-    <nav aria-label="Chỉnh sửa sản phẩm" className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-200 bg-white px-3 sm:px-6">{tabs.map(({ id, label, icon: TabIcon }) => <button key={id} type="button" disabled={busy} aria-pressed={tab === id} onClick={() => setTab(id)} className={`flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-3.5 text-sm font-medium transition-colors disabled:opacity-60 ${tab === id ? "border-blue-600 text-blue-700" : "border-transparent text-slate-500 hover:bg-slate-50"}`}><TabIcon className="h-4 w-4" />{label}{id === "variants" && <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs">{product.variants.length}</span>}</button>)}</nav>
+    {toast && <ProductToast key={toast.key} message={toast.message} error={toast.error} insideDialog onClose={() => setToast(null)} />}
+    <nav aria-label="Chỉnh sửa sản phẩm" className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-200 bg-white px-3 sm:px-6">{tabs.map(({ id, label, icon: TabIcon }) => <button key={id} type="button" disabled={busy || variantActionOpen} aria-pressed={tab === id} onClick={() => setTab(id)} className={`flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-3.5 text-sm font-medium transition-colors disabled:opacity-60 ${tab === id ? "border-blue-600 text-blue-700" : "border-transparent text-slate-500 hover:bg-slate-50"}`}><TabIcon className="h-4 w-4" />{label}{id === "variants" && <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs">{product.variants.length}</span>}</button>)}</nav>
     <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-slate-50 p-4 sm:p-6" style={{ scrollbarWidth: "thin" }}>
       <fieldset disabled={busy} className="min-w-0 space-y-4 disabled:opacity-70">
         {tab === "overview" && <div className="product-detail-enter grid items-start gap-5 md:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">
           <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5"><div><h3 className="font-semibold text-slate-900">Ảnh đại diện</h3><p className="mt-1 text-xs text-slate-500">PNG, JPEG, WebP · tối đa 5 MB</p></div><DraftImagePreview image={draft.cover} kind={kind} name={product.name} className="h-60 w-full" /><div className="flex flex-wrap gap-2"><ImagePicker label="Chọn ảnh mới" disabled={busy} onFiles={changeCover} />{draft.cover.type === "new" && <button type="button" className={BUTTON_CLASS} onClick={resetCover}>Dùng ảnh cũ</button>}</div>{draft.cover.type === "new" && <p className="break-all text-xs text-blue-700">Ảnh mới: {draft.cover.file.name} · sẽ upload khi lưu.</p>}</section>
           <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5"><h3 className="font-semibold text-slate-900">Thông tin sản phẩm</h3><label className="block"><span className={EDIT_LABEL_CLASS}>Tên sản phẩm</span><input value={draft.name} maxLength={250} onChange={(event) => setDraft((old) => ({ ...old, name: event.target.value }))} className={INPUT_CLASS} /></label><label className="block"><span className={EDIT_LABEL_CLASS}>Slug</span><input value={draft.slug} maxLength={250} onChange={(event) => setDraft((old) => ({ ...old, slug: event.target.value }))} className={INPUT_CLASS} /><span className="mt-1 block text-xs text-slate-500">Thay đổi slug có thể ảnh hưởng đến đường dẫn sản phẩm cũ.</span></label><div className="grid gap-3 sm:grid-cols-2"><label className="block"><span className={EDIT_LABEL_CLASS}>Danh mục</span><input readOnly value={product.categoryName ?? product.category?.name ?? "Chưa xác định"} className={`${INPUT_CLASS} bg-slate-100`} /></label><label className="block"><span className={EDIT_LABEL_CLASS}>Thương hiệu</span><select value={draft.brandId} onChange={(event) => setDraft((old) => ({ ...old, brandId: event.target.value }))} disabled={!compatibleBrands.length || busy} className={`${INPUT_CLASS} disabled:bg-slate-100`}>{!compatibleBrands.some((item) => item.id === product.brandId) && <option value={product.brandId}>{product.brandName ?? product.brand?.name ?? "Thương hiệu hiện tại"}</option>}{compatibleBrands.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>{!compatibleBrands.length && <span className="mt-1 block text-xs text-slate-500">Không có danh sách thương hiệu phù hợp; giữ nguyên thương hiệu.</span>}</label></div><div className="grid gap-3 sm:grid-cols-2">{SUMMARY_FIELDS[kind].map((field) => <label key={field} className="block"><span className={EDIT_LABEL_CLASS}>{specLabel(field)}</span><input maxLength={250} value={draft.summary[field]} onChange={(event) => setDraft((old) => ({ ...old, summary: { ...old.summary, [field]: event.target.value } }))} placeholder="Chưa có thông tin" className={INPUT_CLASS} /></label>)}</div></section>
         </div>}
-        {tab === "variants" && <div className="product-detail-enter space-y-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-semibold text-slate-900">Giá bán và hình ảnh biến thể</h3><p className="mt-1 text-sm text-slate-500">SKU và cấu hình định danh được giữ nguyên.</p></div><input type="search" aria-label="Tìm kiếm biến thể" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="Tìm SKU, màu sắc, RAM..." className={`${INPUT_CLASS} sm:w-72`} /></div>
+        {tab === "variants" && <div className="product-detail-enter space-y-4"><div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-semibold text-slate-900">Quản lý biến thể</h3><p className="mt-1 text-sm text-slate-500">{product.variants.length} biến thể · {formatCurrency(product.minPrice)}{product.maxPrice !== product.minPrice ? ` – ${formatCurrency(product.maxPrice)}` : ""}</p></div><div className="flex w-full flex-wrap gap-2 sm:w-auto"><input type="search" aria-label="Tìm kiếm biến thể" value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="Tìm SKU, màu sắc, RAM..." className={`${INPUT_CLASS} sm:w-60`} /><button type="button" className={PRIMARY_CLASS} disabled={busy || variantActionOpen || discard || product.variants.length >= 200} onClick={() => { setNewVariant(emptyVariantDraft()); setError(""); setToast(null); }}><Plus className="h-4 w-4" />Thêm biến thể</button></div></div>
+          {variantActionOpen && <div ref={variantActionRef} className="space-y-3">
+          {newVariant && <NewVariantEditor product={product} kind={kind} value={newVariant} busy={busy} onChange={(patch) => setNewVariant((old) => old ? { ...old, ...patch } : old)} onFiles={addNewVariantImages} onRemove={removeNewVariantImage} onCancel={cancelNewVariant} onCreate={() => void handleCreateVariant()} />}
+          {deleteSku && <section className="space-y-3 rounded-2xl border border-red-200 bg-white p-4" role="alert"><div className="flex items-start gap-3"><AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" /><div><h4 className="font-semibold text-red-800">Xác nhận xóa biến thể</h4><p className="mt-1 break-all text-sm text-slate-700">SKU: {deleteSku}</p><p className="mt-2 text-sm leading-6 text-slate-600">Chỉ xóa SKU chưa phát sinh tồn kho hoặc đơn hàng. Thao tác không thể hoàn tác; ảnh vật lý không bị xóa. Thay đổi chưa lưu của SKU này sẽ bị bỏ.</p></div></div><div className="flex flex-wrap justify-end gap-2"><button type="button" disabled={busy} onClick={() => { setDeleteSku(null); setError(""); }} className={BUTTON_CLASS}>Không xóa</button><button type="button" disabled={busy || product.variants.length <= 1} onClick={() => void handleDeleteVariant()} className="product-ui-button inline-flex h-11 items-center gap-2 rounded-lg bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50">{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}Xác nhận xóa</button></div></section>}
+          </div>}
+          {product.variants.length === 1 && <p className="text-xs text-slate-500">Không thể xóa biến thể cuối cùng.</p>}
           {!visibleVariants.length && <p className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">Không có biến thể phù hợp.</p>}
-          {visibleVariants.map(({ variant, index }) => { const edited = draft.variants[index]; return <article key={`${variant.sku}-${index}`} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5"><div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4"><div><h4 className="font-semibold text-slate-900">{[variant.color, variant.storage, variant.ram, variant.ssd].filter(Boolean).join(" · ") || "Biến thể"}</h4><p className="mt-1 break-all font-mono text-xs text-slate-500">{variant.sku}</p></div><label className="block w-full sm:w-52"><span className={EDIT_LABEL_CLASS}>Giá bán (VNĐ)</span><input type="text" inputMode="numeric" value={edited.price} onChange={(event) => updateVariant(index, { price: event.target.value })} className={INPUT_CLASS} /></label></div><div className="flex flex-wrap items-center justify-between gap-2"><span className="text-sm font-medium text-slate-700">Hình ảnh ({edited.images.length}/20)</span><ImagePicker label="Thêm ảnh" multiple disabled={busy || edited.images.length >= 20} onFiles={(files) => changeVariantImages(index, files)} /></div><div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">{edited.images.map((image, imageIndex) => <div key={image.key} className="min-w-0 space-y-2 rounded-xl border border-slate-200 p-2"><DraftImagePreview image={image} kind={kind} name={`${product.name} - ${variant.color} - ${imageIndex + 1}`} className="h-28 w-full sm:h-36" /><p className="truncate text-xs text-slate-500" title={image.type === "stored" ? image.name : image.file.name}>{image.type === "new" ? "Ảnh mới · " + image.file.name : `Ảnh ${imageIndex + 1}`}</p><div className="flex flex-wrap items-center justify-between gap-1"><ImagePicker compact label="Thay ảnh" disabled={busy} onFiles={(files) => changeVariantImages(index, files, imageIndex)} /><button type="button" title="Xóa ảnh khỏi biến thể" aria-label={`Xóa ảnh ${imageIndex + 1} của ${variant.sku}`} onClick={() => removeVariantImage(index, imageIndex)} className="rounded-lg p-2 text-red-600 transition hover:bg-red-50"><Trash2 className="h-4 w-4" /></button></div></div>)}</div></article>; })}
+          {visibleVariants.map(({ variant, index }) => { const edited = draft.variants[index]; return <article key={`${variant.sku}-${index}`} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5"><div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4"><div><h4 className="font-semibold text-slate-900">{[variant.color, variant.storage, variant.ram, variant.ssd].filter(Boolean).join(" · ") || "Biến thể"}</h4><p className="mt-1 break-all font-mono text-xs text-slate-500">{variant.sku}</p></div><label className="block w-full sm:w-52"><span className={EDIT_LABEL_CLASS}>Giá bán (VNĐ)</span><input type="text" inputMode="numeric" value={edited.price} onChange={(event) => updateVariant(index, { price: event.target.value })} className={INPUT_CLASS} /></label><button type="button" disabled={busy || variantActionOpen || discard || product.variants.length <= 1 || product.variants.filter((item) => item.sku === variant.sku).length !== 1} onClick={() => { setDeleteSku(variant.sku); setError(""); setToast(null); }} className="product-ui-button inline-flex h-10 items-center gap-2 self-end rounded-lg border border-red-200 bg-white px-3 text-sm font-medium text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40"><Trash2 className="h-4 w-4" />Xóa biến thể</button></div><div className="flex flex-wrap items-center justify-between gap-2"><span className="text-sm font-medium text-slate-700">Hình ảnh ({edited.images.length}/20)</span><ImagePicker label="Thêm ảnh" multiple disabled={busy || edited.images.length >= 20} onFiles={(files) => changeVariantImages(index, files)} /></div><div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">{edited.images.map((image, imageIndex) => <div key={image.key} className="min-w-0 space-y-2 rounded-xl border border-slate-200 p-2"><DraftImagePreview image={image} kind={kind} name={`${product.name} - ${variant.color} - ${imageIndex + 1}`} className="h-28 w-full sm:h-36" /><p className="truncate text-xs text-slate-500" title={image.type === "stored" ? image.name : image.file.name}>{image.type === "new" ? "Ảnh mới · " + image.file.name : `Ảnh ${imageIndex + 1}`}</p><div className="flex flex-wrap items-center justify-between gap-1"><ImagePicker compact label="Thay ảnh" disabled={busy} onFiles={(files) => changeVariantImages(index, files, imageIndex)} /><button type="button" title="Xóa ảnh khỏi biến thể" aria-label={`Xóa ảnh ${imageIndex + 1} của ${variant.sku}`} onClick={() => removeVariantImage(index, imageIndex)} className="rounded-lg p-2 text-red-600 transition hover:bg-red-50"><Trash2 className="h-4 w-4" /></button></div></div>)}</div></article>; })}
         </div>}
         {tab === "specifications" && <ProductSpecificationEditor product={product} kind={kind} values={draft.specs} onChange={(key, value) => setDraft((old) => ({ ...old, specs: { ...old.specs, [key]: value } }))} />}
       </fieldset>
     </div>
     {error && <div role="alert" className="flex shrink-0 items-start gap-2 border-t border-red-100 bg-red-50 px-5 py-3 text-sm text-red-700"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" /><p className="flex-1 break-words">{error}</p><button type="button" aria-label="Ẩn lỗi" onClick={() => setError("")}><X className="h-4 w-4" /></button></div>}
     <footer className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-white px-5 py-3 sm:px-6">
-      <p className="max-w-md text-xs leading-5 text-slate-500" aria-live="polite">{busy ? progress : discard ? "Hủy bỏ toàn bộ thay đổi chưa lưu?" : "Ảnh mới chỉ upload khi nhấn Lưu thay đổi."}</p>
-      <div className="ml-auto flex flex-wrap gap-2">{discard ? <><button type="button" className={BUTTON_CLASS} onClick={() => setDiscard(false)}>Tiếp tục chỉnh sửa</button><button type="button" className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700" onClick={onClose}>Bỏ thay đổi</button></> : <><button type="button" disabled={busy} className={BUTTON_CLASS} onClick={() => setDiscard(true)}>Hủy</button><button type="submit" disabled={busy} className={PRIMARY_CLASS}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}{busy ? "Đang xử lý..." : "Lưu thay đổi"}</button></>}</div>
+      <p className="max-w-md text-xs leading-5 text-slate-500" aria-live="polite">{busy ? progress : discard ? "Hủy bỏ toàn bộ thay đổi chưa lưu?" : variantActionOpen ? "Hoàn tất hoặc hủy thao tác biến thể trước khi lưu sản phẩm." : "Thêm/xóa biến thể áp dụng ngay; các chỉnh sửa khác chỉ lưu khi nhấn Lưu thay đổi."}</p>
+      <div className="ml-auto flex flex-wrap gap-2">{discard ? <><button type="button" className={BUTTON_CLASS} onClick={() => setDiscard(false)}>Tiếp tục chỉnh sửa</button><button type="button" className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700" onClick={onClose}>Bỏ thay đổi</button></> : <><button type="button" disabled={busy || variantActionOpen} className={BUTTON_CLASS} onClick={() => setDiscard(true)}>Hủy</button><button type="submit" disabled={busy || variantActionOpen} className={PRIMARY_CLASS}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}{busy ? "Đang xử lý..." : "Lưu thay đổi"}</button></>}</div>
     </footer>
   </form>;
 }
@@ -1124,7 +1334,7 @@ function ProductEditForm({ product, kind, brands, discard, setDiscard, onBusyCha
 // 3.6. EDIT MODAL - FETCH DETAIL BEFORE EDITING
 // ============================================================
 
-function ProductEditModal({ product, brands, onClose, onSaved }: { product: Product; brands: BrandOption[]; onClose: () => void; onSaved: (message: string) => void }) {
+function ProductEditModal({ product, brands, onClose, onSaved, onVariantsChanged }: { product: Product; brands: BrandOption[]; onClose: () => void; onSaved: (message: string) => void; onVariantsChanged: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -1162,7 +1372,7 @@ function ProductEditModal({ product, brands, onClose, onSaved }: { product: Prod
   return <dialog ref={dialogRef} aria-labelledby="product-edit-title" onCancel={(event) => { event.preventDefault(); close(); }} className="product-detail-dialog fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-6xl overflow-hidden rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl backdrop:bg-slate-900/45 backdrop:backdrop-blur-sm">
     <div className="relative flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col">
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-4 sm:px-6"><div className="flex min-w-0 items-center gap-3"><span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-blue-50 text-blue-600"><Pencil className="h-5 w-5" /></span><div className="min-w-0"><h2 id="product-edit-title" className="text-lg font-semibold tracking-tight">Chỉnh sửa sản phẩm</h2><p className="mt-1 break-words text-sm text-slate-500">{detail?.name ?? product.name}</p></div></div><button type="button" autoFocus disabled={busy} onClick={close} aria-label="Đóng" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-40"><X className="h-5 w-5" /></button></header>
-      {!current ? <div role="status" className="flex min-h-72 items-center justify-center gap-3 text-sm text-slate-500"><Loader2 className="h-7 w-7 animate-spin text-blue-600" />Đang tải dữ liệu chỉnh sửa...</div> : current.status === "error" ? <div role="alert" className="flex min-h-72 flex-col items-center justify-center gap-3 p-5 text-center"><AlertCircle className="h-9 w-9 text-red-500" /><p className="text-sm text-slate-700">{current.message}</p><button type="button" onClick={() => setReload((old) => old + 1)} className={PRIMARY_CLASS}>Thử lại</button></div> : kind === "other" ? <div className="p-8 text-center text-sm text-slate-600">Danh mục này chưa được API cập nhật hỗ trợ.</div> : <ProductEditForm key={id} product={current.data} kind={kind} brands={brands} discard={discard} setDiscard={setDiscard} onClose={close} onBusyChange={(value) => { busyRef.current = value; setBusy(value); }} onSaved={onSaved} />}
+      {!current ? <div role="status" className="flex min-h-72 items-center justify-center gap-3 text-sm text-slate-500"><Loader2 className="h-7 w-7 animate-spin text-blue-600" />Đang tải dữ liệu chỉnh sửa...</div> : current.status === "error" ? <div role="alert" className="flex min-h-72 flex-col items-center justify-center gap-3 p-5 text-center"><AlertCircle className="h-9 w-9 text-red-500" /><p className="text-sm text-slate-700">{current.message}</p><button type="button" onClick={() => setReload((old) => old + 1)} className={PRIMARY_CLASS}>Thử lại</button></div> : kind === "other" ? <div className="p-8 text-center text-sm text-slate-600">Danh mục này chưa được API cập nhật hỗ trợ.</div> : <ProductEditForm key={id} product={current.data} kind={kind} brands={brands} discard={discard} setDiscard={setDiscard} onClose={close} onBusyChange={(value) => { busyRef.current = value; setBusy(value); }} onSaved={onSaved} onVariantsChanged={onVariantsChanged} />}
     </div>
   </dialog>;
 }
@@ -1603,7 +1813,7 @@ export default function ManageProductPage() {
 
       {/* 5.5. PRODUCT DETAIL MODAL */}
       {selectedProduct && <ProductDetailModal key={selectedProduct._id} product={selectedProduct} onClose={() => setSelectedProduct(null)} />}
-      {editingProduct && <ProductEditModal key={editingProduct._id} product={editingProduct} brands={allBrands} onClose={() => setEditingProduct(null)} onSaved={(message) => { setEditingProduct(null); setReloadKey((old) => old + 1); setStatsReloadKey((old) => old + 1); setSuccessToast({ message, key: ++toastSequence.current }); }} />}
+      {editingProduct && <ProductEditModal key={editingProduct._id} product={editingProduct} brands={allBrands} onClose={() => setEditingProduct(null)} onVariantsChanged={() => setReloadKey((old) => old + 1)} onSaved={(message) => { setEditingProduct(null); setReloadKey((old) => old + 1); setStatsReloadKey((old) => old + 1); setSuccessToast({ message, key: ++toastSequence.current }); }} />}
       {successToast && <ProductToast key={successToast.key} message={successToast.message} onClose={() => setSuccessToast(null)} />}
 
       <style>{`
