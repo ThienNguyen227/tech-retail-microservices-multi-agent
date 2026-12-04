@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { AlertCircle, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock, Eye, Info, Loader2, Mail, MapPin, Pencil, Phone, Plus, Power, RefreshCw, Save, Search, Settings2, Store, X } from "lucide-react";
 import { adminBranchService } from "@/lib/axios/services/admin-services/branch_service";
 import type {
@@ -60,8 +61,10 @@ type ModalState = { mode: "create"; branch?: undefined } | {
   mode: Exclude<Mode, "create">;
   branch: Branch;
 };
-type Notify = (type: "success" | "error", message: string) => void;
-type Toast = { id: number; type: "success" | "error"; message: string };
+type ToastType = "success" | "error" | "info";
+type Notify = (type: ToastType, message: string) => void;
+type Toast = { id: number; type: ToastType; message: string };
+const TOAST_DURATION = 5000;
 
 const DAYS: { value: DayOfWeek; label: string }[] = [
   { value: "MONDAY", label: "Thứ Hai" },
@@ -103,9 +106,9 @@ const EMPTY_ADDRESS: UpsertBranchAddressDto = {
   branch_address_address_line: "", branch_address_ward: "", branch_address_province: "",
 };
 
-const INPUT_CLASS = "h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:bg-slate-100";
-const BUTTON_CLASS = "branch-ui-button inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40";
-const PRIMARY_CLASS = "branch-ui-button inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-blue-600 px-5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50";
+const INPUT_CLASS = "h-12 w-full min-w-0 rounded-xl border border-slate-300 bg-slate-50/70 px-3.5 text-sm text-slate-800 shadow-sm outline-none transition-all duration-200 placeholder:text-slate-400 hover:border-blue-400 hover:bg-white focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-500/10 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:opacity-60 motion-reduce:transition-none";
+const BUTTON_CLASS = "branch-ui-button inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 disabled:cursor-not-allowed disabled:opacity-40";
+const PRIMARY_CLASS = "branch-ui-button inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 hover:shadow-md disabled:cursor-not-allowed disabled:opacity-50";
 const DETAIL_BUTTON = "branch-ui-button group inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:border-blue-300 hover:bg-blue-100 focus-visible:outline-2 focus-visible:outline-blue-600";
 const EDIT_BUTTON = "branch-ui-button group inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100 focus-visible:outline-2 focus-visible:outline-amber-500";
 const STAT_CARDS = [
@@ -206,28 +209,56 @@ function StatusPill({ status }: { status: BranchStatus }) {
 }
 
 function Field({ label, children, required = false }: { label: string; children: ReactNode; required?: boolean }) {
-  return <label className="block space-y-1.5"><span className="block text-sm font-medium text-slate-700">{label}{required && <span className="ml-1 text-red-500">*</span>}</span>{children}</label>;
+  return <label className="group block min-w-0 space-y-2"><span className="block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">{label}{required && <span className="ml-1 text-red-500">*</span>}</span>{children}</label>;
 }
 
 function ErrorNotice({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return <div role="alert" className="flex flex-wrap items-start gap-3 rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-700"><AlertCircle className="mt-0.5 h-5 w-5" /><span className="min-w-0 flex-1 break-words">{message}</span>{onRetry && <button type="button" onClick={onRetry} className="font-medium underline underline-offset-2">Thử lại</button>}</div>;
 }
 
-function ToastMessage({ toast, dismiss }: { toast: Toast; dismiss: () => void }) {
+function TableHeading({ icon, children, center = false, compact = false }: {
+  icon?: ReactNode; children: ReactNode; center?: boolean; compact?: boolean;
+}) {
+  return (
+    <th scope="col" className={`border-b-2 border-blue-200 border-r border-r-blue-100 bg-blue-50 py-3 text-[13px] font-semibold text-slate-700 last:border-r-0 ${compact ? "px-2" : "px-3"} ${center ? "text-center" : "text-left"}`}>
+      <div className={`flex items-center gap-2 whitespace-nowrap ${center ? "justify-center" : ""}`}>
+        {icon && <span aria-hidden="true" className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600 shadow-sm">{icon}</span>}
+        <span>{children}</span>
+      </div>
+    </th>
+  );
+}
+
+const TOAST_STYLES = {
+  success: { title: "Thành công", icon: CheckCircle2, iconClass: "bg-emerald-50 text-emerald-600", ring: "text-emerald-500" },
+  error: { title: "Thất bại", icon: AlertCircle, iconClass: "bg-rose-50 text-rose-600", ring: "text-rose-500" },
+  info: { title: "Thông báo", icon: Info, iconClass: "bg-blue-50 text-blue-600", ring: "text-blue-500" },
+};
+
+function ToastMessage({ toast, dismiss }: { toast: Toast; dismiss: (id: number) => void }) {
   useEffect(() => {
-    const timer = window.setTimeout(dismiss, 4500);
+    const timer = window.setTimeout(() => dismiss(toast.id), TOAST_DURATION);
     return () => window.clearTimeout(timer);
   }, [toast.id, dismiss]);
-  const success = toast.type === "success";
-  const ToastIcon = success ? CheckCircle2 : AlertCircle;
-  return (
-    <div role={success ? "status" : "alert"} className={`branch-detail-enter pointer-events-auto flex items-start gap-3 rounded-xl border bg-white p-4 shadow-xl ${success ? "border-emerald-200" : "border-red-200"}`}>
-      <ToastIcon className={`mt-0.5 h-5 w-5 shrink-0 ${success ? "text-emerald-600" : "text-red-600"}`} />
-      <div className="min-w-0 flex-1"><p className="text-sm font-semibold text-slate-900">{success ? "Thành công" : "Không thể lưu"}</p><p className="mt-1 break-words text-sm text-slate-600">{toast.message}</p></div>
-      <button type="button" aria-label="Đóng thông báo" onClick={dismiss} className="relative grid h-8 w-8 shrink-0 place-items-center text-slate-500 hover:text-slate-900">
-        <svg aria-hidden="true" className="pointer-events-none absolute inset-0 h-8 w-8 -rotate-90" viewBox="0 0 36 36" fill="none"><circle cx="18" cy="18" r="15" stroke="currentColor" opacity=".16" strokeWidth="2"/><circle cx="18" cy="18" r="15" pathLength="100" stroke="currentColor" strokeWidth="2" strokeDasharray="100" className="branch-toast-progress" /></svg><X className="h-4 w-4" />
-      </button>
-    </div>
+  const style = TOAST_STYLES[toast.type];
+  const ToastIcon = style.icon;
+  return createPortal(
+    <div className="pointer-events-none fixed right-3 top-4 z-[9999] w-[calc(100%_-_1.5rem)] max-w-[390px] sm:right-6 sm:top-6">
+      <div role={toast.type === "error" ? "alert" : "status"} aria-atomic="true" className="branch-toast-enter pointer-events-auto flex items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xl shadow-slate-900/10">
+        <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${style.iconClass}`}><ToastIcon size={21} /></span>
+        <div className="min-w-0 flex-1 py-0.5">
+          <p className="text-sm font-semibold text-slate-900">{style.title}</p>
+          <p className="mt-1 max-h-32 overflow-y-auto break-words text-sm leading-5 text-slate-600">{toast.message}</p>
+        </div>
+        <button type="button" aria-label="Đóng thông báo" title="Đóng thông báo" onClick={() => dismiss(toast.id)} className="relative grid h-8 w-8 shrink-0 place-items-center rounded-full text-slate-400 transition hover:bg-slate-50 hover:text-slate-700 focus-visible:outline-2 focus-visible:outline-blue-500">
+          <svg aria-hidden="true" className={`pointer-events-none absolute inset-0 h-8 w-8 -rotate-90 ${style.ring}`} viewBox="0 0 32 32" fill="none">
+            <circle cx="16" cy="16" r="13" stroke="currentColor" opacity=".15" strokeWidth="2" />
+            <circle cx="16" cy="16" r="13" pathLength="100" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray="100 100" style={{ animation: `branch-toast-countdown ${TOAST_DURATION}ms linear forwards` }} />
+          </svg>
+          <X size={15} />
+        </button>
+      </div>
+    </div>, document.body,
   );
 }
 
@@ -296,14 +327,18 @@ function BranchModal({ state, close, changeMode, onSaved, notify }: {
           setStatus(data.branch_status);
         }
       } catch (error) {
-        if (active) setLoadError(getErrorMessage(error, "Không thể tải thông tin chi nhánh."));
+        if (active) {
+          const message = getErrorMessage(error, "Không thể tải thông tin chi nhánh.");
+          setLoadError(message);
+          notify("error", message);
+        }
       } finally {
         if (active) setLoading(false);
       }
     };
     void load();
     return () => { active = false; };
-  }, [branchId, mode, attempt]);
+  }, [branchId, mode, attempt, notify]);
 
   // Restore focus and prevent background scrolling while the modal is open.
   useEffect(() => {
@@ -351,10 +386,23 @@ function BranchModal({ state, close, changeMode, onSaved, notify }: {
     setFormError("");
   }
 
+  function reportFormError(message: string) {
+    setFormError(message);
+    notify("error", message);
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting.current || loading || loadError || mode === "detail") return;
     setFormError("");
+
+    const invalid = event.currentTarget.querySelector<HTMLInputElement>("input:invalid, select:invalid, textarea:invalid");
+    if (invalid) {
+      const label = invalid.getAttribute("aria-label") || invalid.closest("label")?.querySelector("span")?.textContent?.replace(/\*$/, "").trim() || "thông tin chi nhánh";
+      invalid.focus();
+      reportFormError(invalid.validity.typeMismatch ? "Email không hợp lệ." : `Vui lòng kiểm tra ${label.toLowerCase()}.`);
+      return;
+    }
 
     const cleanInfo = {
       branch_code: info.branch_code.trim(), branch_name: info.branch_name.trim(),
@@ -366,12 +414,12 @@ function BranchModal({ state, close, changeMode, onSaved, notify }: {
       branch_address_province: address.branch_address_province.trim(),
     };
     if ((mode === "create" || mode === "edit") && Object.values(cleanInfo).some((value) => !value)) {
-      setFormError("Vui lòng nhập đầy đủ thông tin chi nhánh."); return;
+      reportFormError("Vui lòng nhập đầy đủ thông tin chi nhánh."); return;
     }
     if (mode === "address" && Object.values(cleanAddress).some((value) => !value)) {
-      setFormError("Vui lòng nhập đầy đủ thông tin địa chỉ."); return;
+      reportFormError("Vui lòng nhập đầy đủ thông tin địa chỉ."); return;
     }
-    if (mode !== "create" && !branchId) { setFormError("ID chi nhánh không hợp lệ."); return; }
+    if (mode !== "create" && !branchId) { reportFormError("ID chi nhánh không hợp lệ."); return; }
     const cleanHours = hours.map((hour) => ({ ...hour,
       branch_business_hour_open_time: hour.branch_business_hour_is_closed ? null : hour.branch_business_hour_open_time,
       branch_business_hour_close_time: hour.branch_business_hour_is_closed ? null : hour.branch_business_hour_close_time,
@@ -383,11 +431,11 @@ function BranchModal({ state, close, changeMode, onSaved, notify }: {
         const open = timeSeconds(hour.branch_business_hour_open_time ?? "");
         const closeTime = timeSeconds(hour.branch_business_hour_close_time ?? "");
         if (!Number.isFinite(open) || !Number.isFinite(closeTime) || open >= closeTime) {
-          setFormError(`${label}: Giờ đóng cửa phải lớn hơn giờ mở cửa và cả hai phải hợp lệ.`); return;
+          reportFormError(`${label}: Giờ đóng cửa phải lớn hơn giờ mở cửa và cả hai phải hợp lệ.`); return;
         }
       }
     }
-    if (mode === "status" && status === detail?.branch_status) { setFormError("Vui lòng chọn trạng thái khác trạng thái hiện tại."); return; }
+    if (mode === "status" && status === detail?.branch_status) { reportFormError("Vui lòng chọn trạng thái khác trạng thái hiện tại."); return; }
 
     submitting.current = true;
     setSaving(true);
@@ -421,15 +469,15 @@ function BranchModal({ state, close, changeMode, onSaved, notify }: {
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center overflow-y-auto bg-slate-900/45 p-3 backdrop-blur-sm sm:p-6" onMouseDown={(event) => { if (event.target === event.currentTarget && !submitting.current) close(); }}>
       <div ref={panelRef} tabIndex={-1} onKeyDown={handleKeyDown} role="dialog" aria-modal="true" aria-labelledby="branch-modal-title" className={`branch-detail-dialog flex max-h-[calc(100dvh-2rem)] w-full flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl outline-none ${wide ? "max-w-6xl" : "max-w-2xl"}`}>
-        <header className="flex shrink-0 items-start gap-3 border-b border-slate-200 bg-white px-5 py-4 sm:px-6">
+        <header className="flex shrink-0 items-start gap-3 border-b border-slate-200 bg-gradient-to-r from-white to-blue-50/60 px-5 py-4 sm:px-6">
           <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-blue-600"><ModalIcon className="h-5 w-5" /></div>
           <div className="min-w-0 flex-1"><h2 id="branch-modal-title" className="text-lg font-semibold text-slate-900">{meta.title}</h2><p className="mt-0.5 text-sm text-slate-500">{meta.subtitle}</p>{current && <p className="mt-1 truncate text-xs font-medium text-blue-600">{current.branch_code} · {current.branch_name}</p>}</div>
           <button type="button" onClick={close} disabled={saving} aria-label="Đóng cửa sổ" className="branch-ui-button rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50"><X className="h-5 w-5" /></button>
         </header>
 
-        {mode !== "create" && current && <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-200 bg-white px-3 sm:px-6" aria-label="Chức năng chi nhánh">{TABS.map((tab) => <button key={tab} type="button" disabled={saving} aria-current={mode === tab ? "page" : undefined} onClick={() => { if (tab !== mode) changeMode(tab, current); }} className={`flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-3.5 text-sm font-medium transition disabled:opacity-50 ${mode === tab ? "border-blue-600 text-blue-600" : "border-transparent text-slate-500 hover:text-slate-900"}`}>{(() => { const TabIcon = tab === "detail" ? Info : MODE_META[tab].icon; return <TabIcon className="h-4 w-4" />; })()}{TAB_LABELS[tab]}</button>)}</div>}
+        {mode !== "create" && current && <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-200 bg-white px-3 sm:px-6" aria-label="Chức năng chi nhánh">{TABS.map((tab) => <button key={tab} type="button" disabled={saving} aria-current={mode === tab ? "page" : undefined} onClick={() => { if (tab !== mode) changeMode(tab, current); }} className={`flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-3.5 text-sm font-medium transition disabled:opacity-50 ${mode === tab ? "border-blue-600 bg-blue-50/60 text-blue-600" : "border-transparent text-slate-500 hover:bg-blue-50/40 hover:text-blue-700"}`}>{(() => { const TabIcon = tab === "detail" ? Info : MODE_META[tab].icon; return <TabIcon className="h-4 w-4" />; })()}{TAB_LABELS[tab]}</button>)}</div>}
 
-        <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
+        <form noValidate onSubmit={submit} aria-busy={saving} className="flex min-h-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-slate-50 p-4 sm:p-6" style={{ scrollbarWidth: "thin", scrollbarGutter: "stable" }}>
             {loading ? <div role="status" className="flex min-h-48 items-center justify-center gap-3 text-sm text-slate-500"><Loader2 className="h-9 w-9 animate-spin text-blue-600" /> Đang tải thông tin...</div>
             : loadError ? <ErrorNotice message={loadError} onRetry={() => setAttempt((n) => n + 1)}/>
@@ -456,8 +504,8 @@ function BranchModal({ state, close, changeMode, onSaved, notify }: {
                 {!configured && <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm leading-6 text-amber-800">Chi nhánh chưa có lịch đầy đủ. Các ngày chưa thiết lập được mặc định là ngày nghỉ trong biểu mẫu. Hãy kiểm tra cả 7 ngày trước khi lưu.</div>}
                 <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-sm text-slate-500">Giờ địa phương · Mở và đóng cửa trong cùng một ngày</p><button type="button" className={BUTTON_CLASS} disabled={saving} onClick={applyExampleHours}><Clock className="h-4 w-4" /> Áp dụng 08:00 – 22:00 cả tuần</button></div>
                 <div className="overflow-hidden rounded-xl border border-slate-200">
-                  <div className="overflow-x-auto"><table className="w-full min-w-[570px] text-left text-sm"><thead className="bg-slate-50 text-xs font-medium text-slate-500"><tr><th className="px-4 py-3">Ngày</th><th className="px-4 py-3">Hoạt động</th><th className="px-4 py-3">Mở cửa</th><th className="px-4 py-3">Đóng cửa</th></tr></thead><tbody className="divide-y divide-slate-100">
-                    {hours.map((hour, i) => { const day = hour.branch_business_hour_day_of_week; const closed = hour.branch_business_hour_is_closed; return <tr key={day} className={closed ? "bg-slate-50/60" : "bg-white"}>
+                  <div className="overflow-x-auto"><table className="w-full min-w-[570px] text-left text-sm"><thead className="bg-blue-50"><tr><TableHeading icon={<Clock size={16} />}>Ngày</TableHeading><TableHeading icon={<Power size={16} />}>Hoạt động</TableHeading><TableHeading icon={<Clock size={16} />}>Mở cửa</TableHeading><TableHeading icon={<Clock size={16} />}>Đóng cửa</TableHeading></tr></thead><tbody className="divide-y divide-slate-100">
+                    {hours.map((hour, i) => { const day = hour.branch_business_hour_day_of_week; const closed = hour.branch_business_hour_is_closed; return <tr key={day} className={`transition-colors hover:bg-blue-50/70 ${closed ? "bg-slate-50/60" : "bg-white"}`}>
                       <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-700">{DAYS[i].label}</td>
                       <td className="px-4 py-3"><button type="button" role="switch" aria-checked={!closed} aria-label={`Hoạt động ${DAYS[i].label}`} disabled={saving} onClick={() => toggleClosed(day, !closed)} className="inline-flex items-center gap-2 whitespace-nowrap text-xs font-medium text-slate-600 disabled:opacity-50"><span className={`relative inline-flex h-5 w-9 rounded-full transition-colors ${closed ? "bg-slate-300" : "bg-emerald-500"}`}><span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform ${closed ? "translate-x-0.5" : "translate-x-[18px]"}`}/></span>{closed ? "Nghỉ" : "Mở cửa"}</button></td>
                       <td className="px-4 py-3"><input type="time" step={1} aria-label={`Giờ mở cửa ${DAYS[i].label}`} required={!closed} disabled={closed || saving} value={hour.branch_business_hour_open_time ?? ""} onChange={(e) => updateHour(day, { branch_business_hour_open_time: e.target.value || null })} className={`${INPUT_CLASS} min-w-[120px]`}/></td>
@@ -470,17 +518,17 @@ function BranchModal({ state, close, changeMode, onSaved, notify }: {
 
               {mode === "status" && current && <div className="space-y-4">
                 <div className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 p-4 text-sm text-slate-600">Trạng thái hiện tại: <StatusPill status={current.branch_status}/></div>
-                <fieldset className="space-y-2"><legend className="mb-2 text-sm font-medium text-slate-700">Chọn trạng thái mới</legend>{STATUS_VALUES.map((value) => <label key={value} className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition ${status === value ? "border-blue-400 bg-blue-50/50" : "border-slate-200 hover:bg-slate-50"}`}><input type="radio" name="branch_status" value={value} checked={status === value} disabled={saving} onChange={() => setStatus(value)} className="mt-1 h-4 w-4 accent-blue-600"/><span className="min-w-0 flex-1"><span className="block text-sm font-medium text-slate-800">{STATUS[value].label}</span><span className="mt-1 block text-xs leading-5 text-slate-500">{STATUS[value].description}</span></span></label>)}</fieldset>
+                <fieldset className="space-y-2"><legend className="mb-2 text-sm font-medium text-slate-700">Chọn trạng thái mới</legend>{STATUS_VALUES.map((value) => <label key={value} className={`flex cursor-pointer items-start gap-3 rounded-xl border p-4 transition ${status === value ? "border-blue-400 bg-blue-50/50" : "border-slate-200 hover:border-blue-300 hover:bg-blue-50/40"}`}><input type="radio" name="branch_status" value={value} checked={status === value} disabled={saving} onChange={() => setStatus(value)} className="mt-1 h-4 w-4 accent-blue-600"/><span className="min-w-0 flex-1"><span className="block text-sm font-medium text-slate-800">{STATUS[value].label}</span><span className="mt-1 block text-xs leading-5 text-slate-500">{STATUS[value].description}</span></span></label>)}</fieldset>
               </div>}
 
               {mode === "detail" && current && <div className="space-y-4">
-                <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><p className="text-xs font-medium tracking-wide text-slate-500">{current.branch_code}</p><h3 className="mt-1 break-words text-xl font-semibold text-slate-900">{current.branch_name}</h3></div><StatusPill status={current.branch_status}/></div><dl className="mt-5 grid gap-4 sm:grid-cols-2"><div><dt className="text-xs text-slate-500">Điện thoại</dt><dd className="mt-1 break-words text-sm text-slate-800">{current.branch_phone}</dd></div><div><dt className="text-xs text-slate-500">Email</dt><dd className="mt-1 break-all text-sm text-slate-800">{current.branch_email}</dd></div><div><dt className="text-xs text-slate-500">Ngày tạo</dt><dd className="mt-1 text-sm text-slate-800">{formatDate(current.branch_created_at)}</dd></div><div><dt className="text-xs text-slate-500">Cập nhật thông tin gần nhất</dt><dd className="mt-1 text-sm text-slate-800">{formatDate(current.branch_updated_at)}</dd></div></dl></div>
-                <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="flex items-center gap-2 text-sm font-semibold text-slate-800"><MapPin className="text-blue-500 h-5 w-5" /> Địa chỉ chi nhánh</h3><button type="button" onClick={() => changeMode("address", current)} className="text-sm font-medium text-blue-600 hover:text-blue-800">{current.address ? "Chỉnh sửa" : "Thêm địa chỉ"}</button></div><p className={`mt-3 break-words text-sm leading-6 ${current.address ? "text-slate-700" : "text-slate-400"}`}>{fullAddress(current.address)}</p></div>
-                <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="flex items-center gap-2 text-sm font-semibold text-slate-800"><Clock className="h-5 w-5 text-blue-500" /> Giờ hoạt động</h3><button type="button" onClick={() => changeMode("hours", current)} className="text-sm font-medium text-blue-600 hover:text-blue-800">Thiết lập lịch</button></div><div className="mt-3 divide-y divide-slate-100">{DAYS.map((day) => { const item = current.businessHours?.find((hour) => hour.branch_business_hour_day_of_week === day.value); return <div key={day.value} className="flex items-center justify-between gap-3 py-2.5 text-sm"><span className="text-slate-600">{day.label}</span>{!item ? <span className="text-xs text-slate-400">Chưa thiết lập</span> : item.branch_business_hour_is_closed ? <span className="text-xs font-medium text-red-600">Đóng cửa</span> : <span className="font-medium tabular-nums text-slate-700">{formatTime(item.branch_business_hour_open_time)} – {formatTime(item.branch_business_hour_close_time)}</span>}</div>; })}</div></div>
+                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition-colors hover:border-blue-200 sm:p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><p className="text-xs font-medium tracking-wide text-slate-500">{current.branch_code}</p><h3 className="mt-1 break-words text-xl font-semibold text-slate-900">{current.branch_name}</h3></div><StatusPill status={current.branch_status}/></div><dl className="mt-5 grid gap-4 sm:grid-cols-2"><div><dt className="text-xs text-slate-500">Điện thoại</dt><dd className="mt-1 break-words text-sm text-slate-800">{current.branch_phone}</dd></div><div><dt className="text-xs text-slate-500">Email</dt><dd className="mt-1 break-all text-sm text-slate-800">{current.branch_email}</dd></div><div><dt className="text-xs text-slate-500">Ngày tạo</dt><dd className="mt-1 text-sm text-slate-800">{formatDate(current.branch_created_at)}</dd></div><div><dt className="text-xs text-slate-500">Cập nhật thông tin gần nhất</dt><dd className="mt-1 text-sm text-slate-800">{formatDate(current.branch_updated_at)}</dd></div></dl></div>
+                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition-colors hover:border-blue-200 sm:p-5"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="flex items-center gap-2 text-sm font-semibold text-slate-800"><MapPin className="text-blue-500 h-5 w-5" /> Địa chỉ chi nhánh</h3><button type="button" onClick={() => changeMode("address", current)} className="text-sm font-medium text-blue-600 hover:text-blue-800">{current.address ? "Chỉnh sửa" : "Thêm địa chỉ"}</button></div><p className={`mt-3 break-words text-sm leading-6 ${current.address ? "text-slate-700" : "text-slate-400"}`}>{fullAddress(current.address)}</p></div>
+                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition-colors hover:border-blue-200 sm:p-5"><div className="flex flex-wrap items-center justify-between gap-2"><h3 className="flex items-center gap-2 text-sm font-semibold text-slate-800"><Clock className="h-5 w-5 text-blue-500" /> Giờ hoạt động</h3><button type="button" onClick={() => changeMode("hours", current)} className="text-sm font-medium text-blue-600 hover:text-blue-800">Thiết lập lịch</button></div><div className="mt-3 divide-y divide-slate-100">{DAYS.map((day) => { const item = current.businessHours?.find((hour) => hour.branch_business_hour_day_of_week === day.value); return <div key={day.value} className="flex items-center justify-between gap-3 py-2.5 text-sm"><span className="text-slate-600">{day.label}</span>{!item ? <span className="text-xs text-slate-400">Chưa thiết lập</span> : item.branch_business_hour_is_closed ? <span className="text-xs font-medium text-red-600">Đóng cửa</span> : <span className="font-medium tabular-nums text-slate-700">{formatTime(item.branch_business_hour_open_time)} – {formatTime(item.branch_business_hour_close_time)}</span>}</div>; })}</div></div>
               </div>}
             </div>}
           </div>
-          <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-200 bg-white px-5 py-3 sm:px-6">
+          <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-200 bg-slate-50/70 px-5 py-3 sm:px-6">
             <button type="button" className={BUTTON_CLASS} onClick={close} disabled={saving}>{readOnly ? "Đóng" : "Hủy"}</button>
             {!readOnly && <button type="submit" disabled={!canSave} className={PRIMARY_CLASS}>{saving ? <Loader2 className="h-4 w-4 animate-spin" /> : mode === "create" ? <Plus className="h-4 w-4" /> : <Save className="h-4 w-4" />} {saving ? "Đang lưu..." : mode === "create" ? "Tạo chi nhánh" : mode === "status" ? "Xác nhận thay đổi" : "Lưu thay đổi"}</button>}
           </footer>
@@ -520,7 +568,7 @@ export default function BranchManagementPage() {
   const notify = useCallback<Notify>((type, message) => {
     setToast({ id: ++toastId.current, type, message });
   }, []);
-  const dismissToast = useCallback(() => setToast(null), []);
+  const dismissToast = useCallback((id: number) => setToast((previous) => previous?.id === id ? null : previous), []);
   const refresh = useCallback(() => { setReload((n) => n + 1); setStatsReload((n) => n + 1); }, []);
 
   // Server-side filtering and pagination. Ignore responses from older queries.
@@ -543,12 +591,16 @@ export default function BranchManagementPage() {
         }
         setResult({ key: requestKey, status: "success", response: data as BranchListResponse });
       } catch (err) {
-        if (!ignore) setResult({ key: requestKey, status: "error", message: getErrorMessage(err, "Không thể tải danh sách chi nhánh.") });
+        if (!ignore) {
+          const message = getErrorMessage(err, "Không thể tải danh sách chi nhánh.");
+          setResult({ key: requestKey, status: "error", message });
+          notify("error", message);
+        }
       }
     }
     void load();
     return () => { ignore = true; };
-  }, [search, status, page, limit, requestKey]);
+  }, [search, status, page, limit, requestKey, notify]);
 
   // Thống kê toàn hệ thống, không phụ thuộc trang hoặc bộ lọc.
   // Dùng lại branch-list, mỗi truy vấn chỉ cần 1 bản ghi và pagination.total.
@@ -587,6 +639,7 @@ export default function BranchManagementPage() {
     setFilters({ search: "", status: "" });
     setQuery((previous) => ({ ...previous, search: "", status: "", page: 1 }));
     setReload((n) => n + 1);
+    notify("info", "Đã đặt lại bộ lọc.");
   }
   function changePage(nextPage: number) {
     if (loading || error || nextPage < 1 || nextPage > totalPages || nextPage === page) return;
@@ -597,7 +650,7 @@ export default function BranchManagementPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 p-4 md:p-6">
-      <div className="mx-auto max-w-[1800px] space-y-6">
+      <div className="branch-page-enter mx-auto max-w-[1800px] space-y-6">
         {/* PAGE HEADER — đồng bộ Product Management */}
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div><h1 className="text-2xl font-bold tracking-tight text-slate-900">Quản lý chi nhánh</h1><p className="mt-1 text-sm text-slate-500">Theo dõi thông tin, địa chỉ, trạng thái và giờ hoạt động của các chi nhánh trong hệ thống.</p></div>
@@ -613,8 +666,8 @@ export default function BranchManagementPage() {
             {STAT_CARDS.map((card) => {
               const StatIcon = card.icon;
               const value = stats?.[card.key];
-              return <article key={card.key} className="min-w-0 rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition-shadow hover:shadow-md">
-                <div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="text-sm font-medium text-slate-500">{card.label}</p><p aria-live="polite" className="mt-2 text-3xl font-bold tabular-nums tracking-tight text-slate-900">{!value ? <Loader2 aria-label="Đang tải" className="h-7 w-7 animate-spin text-slate-400" /> : value.status === "success" ? numberLabel(value.total) : "—"}</p><p className="mt-1 text-xs text-slate-500">{value?.status === "error" ? "Không tải được số liệu" : "Chi nhánh trong hệ thống"}</p></div><span className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${card.color}`}><StatIcon className="h-6 w-6" aria-hidden="true" /></span></div>
+              return <article key={card.key} className="group min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition-all duration-200 hover:border-blue-200 hover:shadow-md motion-safe:hover:-translate-y-0.5">
+                <div className="flex items-center justify-between gap-3"><div className="min-w-0"><p className="text-sm font-medium text-slate-500">{card.label}</p><p aria-live="polite" className="mt-2 text-3xl font-bold tabular-nums tracking-tight text-slate-900">{!value ? <Loader2 aria-label="Đang tải" className="h-7 w-7 animate-spin text-slate-400" /> : value.status === "success" ? numberLabel(value.total) : "—"}</p><p className="mt-1 text-xs text-slate-500">{value?.status === "error" ? "Không tải được số liệu" : "Chi nhánh trong hệ thống"}</p></div><span className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl transition-transform duration-200 motion-safe:group-hover:scale-110 ${card.color}`}><StatIcon className="h-6 w-6" aria-hidden="true" /></span></div>
                 {value?.status === "error" && <p role="alert" className="mt-3 break-words text-xs text-red-600">{value.message}</p>}
               </article>;
             })}
@@ -624,44 +677,44 @@ export default function BranchManagementPage() {
         </section>
 
         {/* BRANCH LIST */}
-        <section aria-labelledby="branch-list-heading" className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-          <div className="border-b border-slate-200 p-5"><h2 id="branch-list-heading" className="text-lg font-semibold text-slate-900">Danh sách chi nhánh</h2><p className="mt-1 text-sm text-slate-500">Tìm kiếm và lọc chi nhánh theo trạng thái hoạt động.</p></div>
-          <form onSubmit={handleSearch} className="grid gap-3 border-b border-slate-200 p-5 md:grid-cols-2 xl:grid-cols-[minmax(220px,1.4fr)_minmax(180px,0.85fr)_auto] xl:items-start">
-            <label className="block"><span className="mb-1.5 block text-xs font-semibold text-slate-600">Tìm kiếm</span><div className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400" /><input type="search" maxLength={100} value={filters.search} onChange={(event) => setFilters((previous) => ({ ...previous, search: event.target.value }))} placeholder="Mã chi nhánh, tên, địa chỉ..." className={`${INPUT_CLASS} pl-10`} /></div></label>
-            <label className="block"><span className="mb-1.5 block text-xs font-semibold text-slate-600">Trạng thái</span><div className="relative"><select value={filters.status} onChange={(event) => setFilters((previous) => ({ ...previous, status: event.target.value as BranchStatus | "" }))} className={`${INPUT_CLASS} appearance-none pr-9`}><option value="">Tất cả trạng thái</option>{STATUS_VALUES.map((value) => <option key={value} value={value}>{STATUS[value].label}</option>)}</select><ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" /></div></label>
-            <div className="flex gap-2 md:justify-end xl:pt-[22px]"><button type="submit" className={`${PRIMARY_CLASS} flex-1 md:flex-none`}>Áp dụng</button><button type="button" onClick={resetFilters} className={`${BUTTON_CLASS} flex-1 md:flex-none`}>Đặt lại</button></div>
+        <section aria-labelledby="branch-list-heading" className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+          <div className="border-b border-slate-200 bg-gradient-to-r from-white to-slate-50 p-5"><h2 id="branch-list-heading" className="text-lg font-semibold text-slate-900">Danh sách chi nhánh</h2><p className="mt-1 text-sm text-slate-500">Tìm kiếm và lọc chi nhánh theo trạng thái hoạt động.</p></div>
+          <form onSubmit={handleSearch} className="grid gap-3 border-b border-slate-100 bg-slate-50/40 p-5 md:grid-cols-2 xl:grid-cols-[minmax(220px,1.4fr)_minmax(180px,0.85fr)_auto] xl:items-end">
+            <label className="group block min-w-0"><span className="mb-1.5 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">Tìm kiếm</span><div className="relative"><Search className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-500 transition-colors group-focus-within:text-blue-600" /><input type="search" maxLength={100} value={filters.search} onChange={(event) => setFilters((previous) => ({ ...previous, search: event.target.value }))} placeholder="Mã chi nhánh, tên, địa chỉ..." className={`${INPUT_CLASS} pl-10`} /></div></label>
+            <label className="group block min-w-0"><span className="mb-1.5 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">Trạng thái</span><div className="relative"><select value={filters.status} onChange={(event) => setFilters((previous) => ({ ...previous, status: event.target.value as BranchStatus | "" }))} className={`${INPUT_CLASS} appearance-none pr-9`}><option value="">Tất cả trạng thái</option>{STATUS_VALUES.map((value) => <option key={value} value={value}>{STATUS[value].label}</option>)}</select><ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500 transition-colors group-focus-within:text-blue-600" /></div></label>
+            <div className="flex gap-2 md:justify-end"><button type="submit" className={`${PRIMARY_CLASS} flex-1 md:flex-none`}>Áp dụng</button><button type="button" onClick={resetFilters} className={`${BUTTON_CLASS} flex-1 md:flex-none`}>Đặt lại</button></div>
           </form>
           <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
             <div aria-live="polite"><p className="text-sm text-slate-500">Kết quả: <span className="font-semibold text-slate-900">{response ? numberLabel(total) : "—"}</span> chi nhánh</p>{hasFilters && <p className="mt-1 text-xs text-slate-500">{[search && `Từ khóa: ${search}`, status && STATUS[status].label].filter(Boolean).join(" · ")}</p>}</div>
-            <select aria-label="Số chi nhánh trên mỗi trang" value={limit} onChange={(event) => setQuery((previous) => ({ ...previous, limit: Number(event.target.value), page: 1 }))} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 outline-none focus:border-blue-500">{[10,20,50,100].map((size) => <option key={size} value={size}>{size} dòng / trang</option>)}</select>
+            <select aria-label="Số chi nhánh trên mỗi trang" value={limit} onChange={(event) => setQuery((previous) => ({ ...previous, limit: Number(event.target.value), page: 1 }))} className="rounded-xl border border-slate-300 bg-slate-50/70 px-3 py-2.5 text-sm font-medium text-slate-700 shadow-sm outline-none transition hover:border-blue-400 hover:bg-white focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10">{[10,20,50,100].map((size) => <option key={size} value={size}>{size} dòng / trang</option>)}</select>
           </div>
           {loading ? <div role="status" className="flex min-h-[300px] flex-col items-center justify-center gap-4 px-5"><Loader2 className="h-10 w-10 animate-spin text-blue-600" /><p className="text-sm text-slate-500">Đang tải danh sách chi nhánh...</p></div>
           : error ? <div role="alert" className="flex min-h-[300px] flex-col items-center justify-center gap-3 px-5 text-center"><span className="grid h-14 w-14 place-items-center rounded-full bg-red-50 text-red-600"><AlertCircle className="h-7 w-7" /></span><h3 className="font-semibold text-slate-900">Không thể tải dữ liệu</h3><p className="max-w-lg text-sm text-red-600">{error}</p><button type="button" onClick={refresh} className={PRIMARY_CLASS}>Thử lại</button></div>
           : !branches.length ? <div className="flex min-h-[300px] flex-col items-center justify-center gap-3 px-5 text-center"><span className="grid h-16 w-16 place-items-center rounded-full bg-slate-100 text-slate-400"><Store className="h-8 w-8" /></span><h3 className="font-semibold text-slate-900">Không tìm thấy chi nhánh</h3><p className="text-sm text-slate-500">{hasFilters ? "Không có chi nhánh phù hợp với bộ lọc hiện tại." : "Chưa có chi nhánh trong hệ thống."}</p>{hasFilters && <button type="button" onClick={resetFilters} className={BUTTON_CLASS}>Xóa bộ lọc</button>}</div>
           : <div className="max-h-[65vh] overflow-auto overscroll-contain" style={{ scrollbarWidth: "thin" }}>
-            <table className="w-full min-w-[960px] table-fixed text-left text-sm">
+            <table className="w-full min-w-[1060px] table-fixed border-separate border-spacing-0 text-left text-sm">
               <colgroup>
                 <col className="w-[56px]" />
                 <col className="w-[23%]" />
                 <col className="w-[21%]" />
                 <col />
-                <col className="w-[148px]" />
-                <col className="w-[108px]" />
+                <col className="w-[164px]" />
+                <col className="w-[118px]" />
               </colgroup>
-              <thead className="sticky top-0 z-10 border-y border-blue-200 bg-blue-100">
-                <tr className="text-xs font-bold uppercase tracking-wide text-blue-950">
-                  <th scope="col" className="whitespace-nowrap px-2 py-3.5 text-center">STT</th>
-                  <th scope="col" className="px-3 py-3.5 lg:px-4">Chi nhánh</th>
-                  <th scope="col" className="px-3 py-3.5 lg:px-4">Liên hệ</th>
-                  <th scope="col" className="px-3 py-3.5 lg:px-4">Địa chỉ</th>
-                  <th scope="col" className="whitespace-nowrap px-2 py-3.5 text-center">Trạng thái</th>
-                  <th scope="col" className="whitespace-nowrap px-2 py-3.5 text-center">Thao tác</th>
+              <thead className="sticky top-0 z-10 bg-blue-50">
+                <tr>
+                  <TableHeading center compact>STT</TableHeading>
+                  <TableHeading icon={<Store size={16} />}>Chi nhánh</TableHeading>
+                  <TableHeading icon={<Phone size={16} />}>Liên hệ</TableHeading>
+                  <TableHeading icon={<MapPin size={16} />}>Địa chỉ</TableHeading>
+                  <TableHeading icon={<Power size={16} />} center>Trạng thái</TableHeading>
+                  <TableHeading icon={<Settings2 size={16} />} center compact>Thao tác</TableHeading>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
-                {branches.map((branch, index) => <tr key={branch.branch_id} className="transition-colors hover:bg-blue-50/50 focus-within:bg-blue-50/50">
+              <tbody className="[&>tr>td]:border-b [&>tr>td]:border-slate-100 [&>tr:last-child>td]:border-b-0">
+                {branches.map((branch, index) => <tr key={branch.branch_id} className="group bg-white transition-colors duration-200 even:bg-slate-50/60 hover:bg-blue-50/80 focus-within:bg-blue-50/80">
                   <td className="px-2 py-3.5 text-center align-middle text-sm tabular-nums text-slate-500">{startIndex + index + 1}</td>
-                  <td className="px-3 py-3.5 align-middle lg:px-4"><div className="flex min-w-0 items-center gap-2.5"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-blue-100 bg-blue-50 text-blue-600"><Store className="h-5 w-5" /></span><div className="min-w-0"><p className="[overflow-wrap:anywhere] font-semibold leading-5 text-slate-900">{branch.branch_name}</p><p className="mt-1 [overflow-wrap:anywhere] text-xs text-slate-500">{branch.branch_code}</p></div></div></td>
+                  <td className="px-3 py-3.5 align-middle lg:px-4"><div className="flex min-w-0 items-center gap-2.5"><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-blue-100 bg-blue-50 text-blue-600 transition-colors group-hover:bg-blue-100"><Store className="h-5 w-5" /></span><div className="min-w-0"><p className="[overflow-wrap:anywhere] font-semibold leading-5 text-slate-900">{branch.branch_name}</p><p className="mt-1 [overflow-wrap:anywhere] text-xs text-slate-500">{branch.branch_code}</p></div></div></td>
                   <td className="px-3 py-3.5 align-middle lg:px-4"><div className="space-y-1.5"><p className="flex items-start gap-2 text-sm text-slate-700"><Phone className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" /><span className="min-w-0 [overflow-wrap:anywhere]">{branch.branch_phone}</span></p><p className="flex items-start gap-2 text-xs text-slate-500"><Mail className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" /><span className="min-w-0 [overflow-wrap:anywhere]">{branch.branch_email}</span></p></div></td>
                   <td className="px-3 py-3.5 align-middle lg:px-4"><p className={`flex items-start gap-2 leading-5 ${branch.address ? "text-slate-700" : "text-slate-400"}`}><MapPin className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" /><span className="min-w-0 [overflow-wrap:anywhere]">{fullAddress(branch.address)}</span></p><p className="ml-6 mt-1 text-xs leading-4 text-slate-500">{branch.businessHours?.length === 7 ? "Đã thiết lập giờ hoạt động" : "Chưa có lịch đầy đủ"}</p></td>
                   <td className="px-2 py-3.5 text-center align-middle"><button type="button" onClick={() => changeMode("status", branch)} title="Cập nhật trạng thái" aria-label={`Cập nhật trạng thái ${branch.branch_name}`} className="branch-ui-button rounded-md focus-visible:outline-2 focus-visible:outline-blue-600"><StatusPill status={branch.branch_status}/></button></td>
@@ -675,7 +728,7 @@ export default function BranchManagementPage() {
       </div>
 
       {modal && <BranchModal key={`${modal.mode}:${modal.branch?.branch_id ?? "new"}`} state={modal} close={() => setModal(null)} changeMode={changeMode} onSaved={onSaved} notify={notify}/>}
-      <div className="pointer-events-none fixed right-4 top-4 z-[100] w-[calc(100%-2rem)] max-w-sm">{toast && <ToastMessage key={toast.id} toast={toast} dismiss={dismissToast}/>}</div>
+      {toast && <ToastMessage key={toast.id} toast={toast} dismiss={dismissToast}/>}
       <style>{`
         .branch-ui-button { cursor: pointer; transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease, color 180ms ease, transform 160ms ease; }
         .branch-ui-button:disabled { cursor: not-allowed; }
@@ -683,11 +736,13 @@ export default function BranchManagementPage() {
         .branch-ui-button:not(:disabled):active { transform: scale(0.96); }
         .branch-detail-dialog { animation: branch-detail-modal-in 220ms ease-out; }
         .branch-detail-enter { animation: branch-detail-fade-in 200ms ease-out; }
-        .branch-toast-progress { stroke-dashoffset: 100; animation: branch-toast-fill 4500ms linear forwards; }
-        @keyframes branch-toast-fill { to { stroke-dashoffset: 0; } }
+        .branch-page-enter { animation: branch-detail-modal-in 300ms ease-out; }
+        .branch-toast-enter { animation: branch-toast-in 220ms ease-out; }
+        @keyframes branch-toast-in { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: translateX(0); } }
+        @keyframes branch-toast-countdown { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 100; } }
         @keyframes branch-detail-modal-in { from { opacity: 0; transform: translateY(10px) scale(0.98); } to { opacity: 1; transform: none; } }
         @keyframes branch-detail-fade-in { from { opacity: 0; } to { opacity: 1; } }
-        @media (prefers-reduced-motion: reduce) { .branch-ui-button { transition: none; } .branch-ui-button:not(:disabled):hover, .branch-ui-button:not(:disabled):active { transform: none; } .branch-detail-dialog, .branch-detail-enter, .branch-toast-progress { animation: none; } }
+        @media (prefers-reduced-motion: reduce) { .branch-ui-button { transition: none; } .branch-ui-button:not(:disabled):hover, .branch-ui-button:not(:disabled):active { transform: none; } .branch-detail-dialog, .branch-detail-enter, .branch-page-enter, .branch-toast-enter { animation: none; } }
       `}</style>
     </div>
   );

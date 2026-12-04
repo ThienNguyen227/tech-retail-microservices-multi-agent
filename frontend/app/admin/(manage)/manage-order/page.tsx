@@ -1,7 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import {
+  Info,
+  Settings2,
   Search,
   ShoppingBag,
   Clock3,
@@ -145,6 +148,11 @@ interface EditOrderForm {
 }
 
 const PAGE_SIZE = 8;
+const TOAST_DURATION = 5000;
+type ToastType = "success" | "error" | "info";
+type ToastData = { id: number; type: ToastType; message: string };
+
+const INPUT_CLASS = "h-12 w-full min-w-0 rounded-xl border border-slate-300 bg-slate-50/70 px-3.5 text-sm text-slate-800 shadow-sm outline-none transition-all duration-200 placeholder:text-slate-400 hover:border-blue-400 hover:bg-white focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-500/10 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:opacity-60";
 
 // ======================================================
 // PROCESSING STATUS OPTIONS
@@ -544,7 +552,6 @@ export default function ManageOrderPage() {
   const [selectedProcessingStatus, setSelectedProcessingStatus] =
     useState("");
 
-  const [statusFormError, setStatusFormError] = useState("");
 
   const [isUpdating, setIsUpdating] = useState(false);
 
@@ -573,7 +580,6 @@ export default function ManageOrderPage() {
     order_total_amount: "",
   });
 
-  const [editOrderError, setEditOrderError] = useState("");
 
   const [isSavingOrder, setIsSavingOrder] = useState(false);
 
@@ -581,7 +587,14 @@ export default function ManageOrderPage() {
   // SUCCESS TOAST
   // ======================================================
 
-  const [successMessage, setSuccessMessage] = useState("");
+  const [toast, setToast] = useState<ToastData | null>(null);
+  const toastId = useRef(0);
+  const notify = useCallback((type: ToastType, message: string) => {
+    setToast({ id: ++toastId.current, type, message });
+  }, []);
+  const dismissToast = useCallback((id: number) => {
+    setToast((current) => current?.id === id ? null : current);
+  }, []);
 
   // ======================================================
   // LOADING AND ERROR
@@ -597,19 +610,6 @@ export default function ManageOrderPage() {
 
   const [refreshKey, setRefreshKey] = useState(0);
 
-  // ======================================================
-  // SUCCESS TOAST TIMER
-  // ======================================================
-
-  useEffect(() => {
-    if (!successMessage) return;
-
-    const timer = setTimeout(() => {
-      setSuccessMessage("");
-    }, 5000);
-
-    return () => clearTimeout(timer);
-  }, [successMessage]);
 
   // ======================================================
   // LOAD STATISTICS
@@ -632,12 +632,9 @@ export default function ManageOrderPage() {
         }
       } catch (err: unknown) {
         if (!cancelled) {
-          setStatsError(
-            extractErrorMessage(
-              err,
-              "Không thể tải dữ liệu thống kê đơn hàng.",
-            ),
-          );
+          const message = extractErrorMessage(err, "Không thể tải dữ liệu thống kê đơn hàng.");
+          setStatsError(message);
+          notify("error", message);
 
           console.error("Get order statistics error:", err);
         }
@@ -653,7 +650,7 @@ export default function ManageOrderPage() {
     return () => {
       cancelled = true;
     };
-  }, [refreshKey]);
+  }, [refreshKey, notify]);
 
   // ======================================================
   // SEARCH AND FILTER
@@ -689,12 +686,9 @@ export default function ManageOrderPage() {
         if (!cancelled) {
           setOrders([]);
 
-          setError(
-            extractErrorMessage(
-              err,
-              "Không thể tải danh sách đơn hàng.",
-            ),
-          );
+          const message = extractErrorMessage(err, "Không thể tải danh sách đơn hàng.");
+          setError(message);
+          notify("error", message);
 
           console.error("Get order list error:", err);
         }
@@ -714,6 +708,7 @@ export default function ManageOrderPage() {
     processingStatusFilter,
     paymentStatusFilter,
     refreshKey,
+    notify,
   ]);
 
   // ======================================================
@@ -829,7 +824,6 @@ export default function ManageOrderPage() {
         ?.order_processing_status_code ?? "",
     );
 
-    setStatusFormError("");
 
     setShowUpdateStatusModal(true);
   }
@@ -840,7 +834,7 @@ export default function ManageOrderPage() {
     setShowUpdateStatusModal(false);
     setUpdatingOrder(null);
     setSelectedProcessingStatus("");
-    setStatusFormError("");
+
   }
 
   // ======================================================
@@ -852,16 +846,14 @@ export default function ManageOrderPage() {
   ) {
     event.preventDefault();
 
-    setStatusFormError("");
-    setSuccessMessage("");
 
     if (!updatingOrder) {
-      setStatusFormError("Không tìm thấy thông tin đơn hàng.");
+      notify("error", "Không tìm thấy thông tin đơn hàng.");
       return;
     }
 
     if (!selectedProcessingStatus) {
-      setStatusFormError("Vui lòng chọn trạng thái đơn hàng.");
+      notify("error", "Vui lòng chọn trạng thái đơn hàng.");
       return;
     }
 
@@ -870,7 +862,7 @@ export default function ManageOrderPage() {
         ?.order_processing_status_code ?? "";
 
     if (selectedProcessingStatus === currentStatus) {
-      setStatusFormError(
+      notify("error",
         "Trạng thái mới phải khác trạng thái hiện tại.",
       );
       return;
@@ -925,11 +917,11 @@ export default function ManageOrderPage() {
       setShowUpdateStatusModal(false);
       setUpdatingOrder(null);
       setSelectedProcessingStatus("");
-      setStatusFormError("");
+
 
       // Thông báo thành công
 
-      setSuccessMessage(
+      notify("success",
         response?.message ||
           "Cập nhật trạng thái đơn hàng thành công!",
       );
@@ -941,7 +933,7 @@ export default function ManageOrderPage() {
     } catch (err: unknown) {
       console.error("Update order processing status error:", err);
 
-      setStatusFormError(
+      notify("error",
         extractErrorMessage(
           err,
           "Không thể cập nhật trạng thái đơn hàng. Vui lòng thử lại.",
@@ -986,7 +978,6 @@ export default function ManageOrderPage() {
       order_total_amount: String(order.order_total_amount ?? ""),
     });
 
-    setEditOrderError("");
     setShowEditOrderModal(true);
   }
 
@@ -995,7 +986,7 @@ export default function ManageOrderPage() {
 
     setShowEditOrderModal(false);
     setEditingOrder(null);
-    setEditOrderError("");
+
   }
 
   function handleEditOrderFieldChange(
@@ -1007,9 +998,6 @@ export default function ManageOrderPage() {
       [field]: value,
     }));
 
-    if (editOrderError) {
-      setEditOrderError("");
-    }
   }
 
   // ======================================================
@@ -1020,11 +1008,10 @@ export default function ManageOrderPage() {
     event: FormEvent<HTMLFormElement>,
   ) {
     event.preventDefault();
-    setEditOrderError("");
-    setSuccessMessage("");
+
 
     if (!editingOrder) {
-      setEditOrderError("Không tìm thấy thông tin đơn hàng.");
+      notify("error", "Không tìm thấy thông tin đơn hàng.");
       return;
     }
 
@@ -1037,7 +1024,7 @@ export default function ManageOrderPage() {
     ];
 
     if (requiredTextFields.some((value) => !value.trim())) {
-      setEditOrderError("Vui lòng nhập đầy đủ thông tin người nhận và địa chỉ.");
+      notify("error", "Vui lòng nhập đầy đủ thông tin người nhận và địa chỉ.");
       return;
     }
 
@@ -1052,7 +1039,7 @@ export default function ManageOrderPage() {
 
     for (const field of numericFields) {
       if (field.value.trim() === "" || !Number.isFinite(Number(field.value))) {
-        setEditOrderError(`${field.label} không hợp lệ.`);
+        notify("error", `${field.label} không hợp lệ.`);
         return;
       }
     }
@@ -1066,7 +1053,7 @@ export default function ManageOrderPage() {
 
     for (const field of amountFields) {
       if (Number(field.value) < 0) {
-        setEditOrderError(`${field.label} không được nhỏ hơn 0.`);
+        notify("error", `${field.label} không được nhỏ hơn 0.`);
         return;
       }
     }
@@ -1075,7 +1062,7 @@ export default function ManageOrderPage() {
     const couponDiscount = editOrderForm.order_coupon_discount_amount.trim();
 
     if (couponId && (!Number.isInteger(Number(couponId)) || Number(couponId) <= 0)) {
-      setEditOrderError("Coupon ID phải là số nguyên dương.");
+      notify("error", "Coupon ID phải là số nguyên dương.");
       return;
     }
 
@@ -1083,7 +1070,7 @@ export default function ManageOrderPage() {
       couponDiscount &&
       (!Number.isFinite(Number(couponDiscount)) || Number(couponDiscount) < 0)
     ) {
-      setEditOrderError("Số tiền giảm từ coupon không hợp lệ.");
+      notify("error", "Số tiền giảm từ coupon không hợp lệ.");
       return;
     }
 
@@ -1149,9 +1136,9 @@ export default function ManageOrderPage() {
 
       setShowEditOrderModal(false);
       setEditingOrder(null);
-      setEditOrderError("");
 
-      setSuccessMessage(
+
+      notify("success",
         response?.message || "Cập nhật thông tin đơn hàng thành công!",
       );
 
@@ -1159,7 +1146,7 @@ export default function ManageOrderPage() {
     } catch (err: unknown) {
       console.error("Update order error:", err);
 
-      setEditOrderError(
+      notify("error",
         extractErrorMessage(
           err,
           "Không thể cập nhật thông tin đơn hàng. Vui lòng thử lại.",
@@ -1180,35 +1167,20 @@ export default function ManageOrderPage() {
       {/* SUCCESS TOAST */}
       {/* ================================================== */}
 
-      {successMessage && (
-        <div className="fixed right-5 top-5 z-[100] flex w-[calc(100%-40px)] max-w-md items-start gap-3 rounded-xl border border-emerald-200 bg-white p-4 shadow-xl">
+      <style>{`
+        @keyframes order-page-in { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: none; } }
+        @keyframes order-dialog-in { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+        @keyframes order-toast-countdown { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 100; } }
+        @keyframes order-toast-in { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: none; } }
+        @media (prefers-reduced-motion: no-preference) {
+          .order-page-enter { animation: order-page-in .3s ease-out both; }
+          .order-dialog-enter { animation: order-dialog-in .2s ease-out both; }
+          .order-toast-enter { animation: order-toast-in .2s ease-out both; }
+        }
+      `}</style>
+      {toast && <OrderToast key={toast.id} data={toast} onClose={dismissToast} />}
 
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
-            <CheckCircle2 size={22} />
-          </div>
-
-          <div className="min-w-0 flex-1">
-            <p className="font-semibold text-emerald-700">
-              Thành công
-            </p>
-
-            <p className="mt-1 text-sm text-slate-600">
-              {successMessage}
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setSuccessMessage("")}
-            className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
-          >
-            <X size={18} />
-          </button>
-
-        </div>
-      )}
-
-      <div className="min-h-full space-y-6">
+      <div className="min-h-full space-y-6 order-page-enter">
 
         {/* ================================================== */}
         {/* PAGE HEADER */}
@@ -1227,7 +1199,7 @@ export default function ManageOrderPage() {
               </span>
             </div>
 
-            <h1 className="mt-3 text-2xl font-bold tracking-tight text-slate-800">
+            <h1 className="mt-3 text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
               Quản lý đơn hàng
             </h1>
 
@@ -1242,10 +1214,11 @@ export default function ManageOrderPage() {
             onClick={() => {
               resetFilters();
               retryLoad();
+              notify("info", "Đã đặt lại bộ lọc.");
             }}
-            className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-600 transition hover:bg-slate-50"
+            className="group inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 shadow-sm transition-all hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 active:scale-[0.98]"
           >
-            <RefreshCw size={16} />
+            <RefreshCw size={16} className="transition-transform duration-500 motion-safe:group-hover:rotate-180" />
             Đặt lại bộ lọc
           </button>
 
@@ -1336,9 +1309,9 @@ export default function ManageOrderPage() {
 
           {/* SEARCH AND FILTER */}
 
-          <div className="border-b border-slate-100 p-5">
+          <div className="border-b border-slate-200 bg-gradient-to-r from-white to-slate-50 p-5">
 
-            <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+            <div className="flex flex-col gap-5">
 
               <div>
                 <h2 className="text-base font-bold text-slate-800">
@@ -1350,15 +1323,15 @@ export default function ManageOrderPage() {
                 </p>
               </div>
 
-              <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)]">
 
                 {/* SEARCH */}
 
-                <div className="relative sm:w-72">
+                <div className="group relative sm:col-span-2 xl:col-span-1">
 
                   <Search
                     size={18}
-                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-900"
+                    className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 transition-colors group-focus-within:text-blue-600"
                   />
 
                   <input
@@ -1367,19 +1340,21 @@ export default function ManageOrderPage() {
                       setKeyword(event.target.value)
                     }
                     placeholder="Mã đơn, người nhận, SĐT, SKU..."
-                    className="h-10 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    aria-label="Tìm kiếm đơn hàng"
+                    className={`${INPUT_CLASS} pl-11 pr-11`}
                   />
-
+                  {keyword && <button type="button" aria-label="Xóa từ khóa" onClick={() => setKeyword("")} className="absolute right-2 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-slate-400 transition hover:bg-slate-200 hover:text-slate-700"><X size={16} /></button>}
                 </div>
 
                 {/* PROCESSING STATUS */}
 
                 <select
+                  aria-label="Lọc theo trạng thái đơn hàng"
                   value={processingStatusFilter}
                   onChange={(event) =>
                     setProcessingStatusFilter(event.target.value)
                   }
-                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-600 outline-none transition focus:border-blue-500"
+                  className={INPUT_CLASS}
                 >
                   <option value="ALL">
                     Tất cả trạng thái đơn hàng
@@ -1398,11 +1373,12 @@ export default function ManageOrderPage() {
                 {/* PAYMENT STATUS */}
 
                 <select
+                  aria-label="Lọc theo trạng thái thanh toán"
                   value={paymentStatusFilter}
                   onChange={(event) =>
                     setPaymentStatusFilter(event.target.value)
                   }
-                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-600 outline-none transition focus:border-blue-500"
+                  className={INPUT_CLASS}
                 >
                   <option value="ALL">
                     Tất cả thanh toán
@@ -1433,41 +1409,30 @@ export default function ManageOrderPage() {
           {/* ORDER TABLE */}
           {/* ================================================== */}
 
-          <div className="overflow-x-auto">
+          <div className="max-h-[65vh] overflow-auto overscroll-contain [scrollbar-color:#cbd5e1_transparent]">
 
-            <table className="w-full min-w-[1100px] text-left">
+            <table className="w-full min-w-[1180px] table-fixed border-separate border-spacing-0 text-left">
+              <colgroup>
+                <col className="w-[22%]" />
+                <col className="w-[17%]" />
+                <col className="w-[17%]" />
+                <col className="w-[15%]" />
+                <col className="w-[15%]" />
+                <col className="w-[14%]" />
+              </colgroup>
 
-              <thead className="bg-slate-50">
-                <tr className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-
-                  <th className="px-5 py-4">
-                    Mã đơn hàng
-                  </th>
-
-                  <th className="px-5 py-4">
-                    Người nhận
-                  </th>
-
-                  <th className="px-5 py-4">
-                    Tổng thanh toán
-                  </th>
-
-                  <th className="px-5 py-4">
-                    Trạng thái đơn
-                  </th>
-
-                  <th className="px-5 py-4">
-                    Thanh toán
-                  </th>
-
-                  <th className="px-5 py-4 text-center">
-                    Thao tác
-                  </th>
-
+              <thead className="sticky top-0 z-10 bg-blue-50">
+                <tr>
+                  <TableHeading icon={<Hash size={16} />}>Mã đơn hàng</TableHeading>
+                  <TableHeading icon={<UserRound size={16} />}>Người nhận</TableHeading>
+                  <TableHeading icon={<WalletCards size={16} />}>Tổng thanh toán</TableHeading>
+                  <TableHeading icon={<ClipboardList size={16} />}>Trạng thái đơn</TableHeading>
+                  <TableHeading icon={<CreditCard size={16} />}>Thanh toán</TableHeading>
+                  <TableHeading icon={<Settings2 size={16} />} center>Thao tác</TableHeading>
                 </tr>
               </thead>
 
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="[&>tr>td]:border-b [&>tr>td]:border-slate-100 [&>tr:last-child>td]:border-b-0">
 
                 {loading ? (
                   <tr>
@@ -1540,12 +1505,12 @@ export default function ManageOrderPage() {
                     return (
                       <tr
                         key={order.order_id}
-                        className="transition hover:bg-slate-50/80"
+                        className="group bg-white transition-colors duration-200 even:bg-slate-50/60 hover:bg-blue-50/80 focus-within:bg-blue-50/80"
                       >
 
                         {/* ORDER CODE */}
 
-                        <td className="px-5 py-4">
+                        <td className="px-4 py-4 align-middle">
 
                           <p className="text-sm font-semibold text-slate-800">
                             {order.order_code}
@@ -1563,7 +1528,7 @@ export default function ManageOrderPage() {
 
                         {/* RECIPIENT */}
 
-                        <td className="px-5 py-4">
+                        <td className="px-4 py-4 align-middle">
 
                           <p className="max-w-[180px] truncate text-sm font-semibold text-slate-800">
                             {order.order_recipient_name}
@@ -1583,7 +1548,7 @@ export default function ManageOrderPage() {
 
                         {/* TOTAL AMOUNT */}
 
-                        <td className="px-5 py-4">
+                        <td className="px-4 py-4 align-middle">
 
                           <p className="text-sm font-bold text-slate-800">
                             {formatCurrency(order.order_total_amount)}
@@ -1597,10 +1562,10 @@ export default function ManageOrderPage() {
 
                         {/* PROCESSING STATUS */}
 
-                        <td className="px-5 py-4">
+                        <td className="px-4 py-4 align-middle">
 
                           <span
-                            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold ${getOrderStatusStyle(processingStatus)}`}
+                            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${getOrderStatusStyle(processingStatus)}`}
                           >
 
                             <span
@@ -1619,10 +1584,10 @@ export default function ManageOrderPage() {
 
                         {/* PAYMENT STATUS */}
 
-                        <td className="px-5 py-4">
+                        <td className="px-4 py-4 align-middle">
 
                           <span
-                            className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold ${getPaymentStatusStyle(paymentStatus)}`}
+                            className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${getPaymentStatusStyle(paymentStatus)}`}
                           >
                             {getPaymentStatusLabel(
                               paymentStatus,
@@ -1640,7 +1605,7 @@ export default function ManageOrderPage() {
 
                         {/* ACTIONS */}
 
-                        <td className="px-5 py-4">
+                        <td className="px-4 py-4 align-middle">
 
                           <div className="flex items-center justify-center gap-1.5">
 
@@ -1651,7 +1616,7 @@ export default function ManageOrderPage() {
                               title="Xem chi tiết đơn hàng"
                               aria-label={`Xem chi tiết ${order.order_code}`}
                               onClick={() => handleOpenDetail(order)}
-                              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition hover:bg-blue-50 hover:text-blue-600"
+                              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-blue-100 bg-blue-50/70 text-blue-600 transition-all hover:border-blue-300 hover:bg-blue-100 motion-safe:hover:-translate-y-0.5 active:scale-95"
                             >
                               <Eye size={18} />
                             </button>
@@ -1663,7 +1628,7 @@ export default function ManageOrderPage() {
                               title="Chỉnh sửa thông tin đơn hàng"
                               aria-label={`Chỉnh sửa thông tin ${order.order_code}`}
                               onClick={() => handleOpenEditOrder(order)}
-                              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition hover:bg-emerald-50 hover:text-emerald-600"
+                              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-emerald-100 bg-emerald-50/70 text-emerald-600 transition-all hover:border-emerald-300 hover:bg-emerald-100 motion-safe:hover:-translate-y-0.5 active:scale-95"
                             >
                               <FilePenLine size={17} />
                             </button>
@@ -1677,7 +1642,7 @@ export default function ManageOrderPage() {
                               onClick={() =>
                                 handleOpenUpdateStatus(order)
                               }
-                              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition hover:bg-amber-50 hover:text-amber-600"
+                              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-amber-100 bg-amber-50/70 text-amber-600 transition-all hover:border-amber-300 hover:bg-amber-100 motion-safe:hover:-translate-y-0.5 active:scale-95"
                             >
                               <Pencil size={17} />
                             </button>
@@ -1783,12 +1748,12 @@ export default function ManageOrderPage() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="order-detail-title"
-            className="w-full max-w-4xl overflow-hidden rounded-2xl bg-white shadow-2xl"
+            className="order-dialog-enter w-full max-w-4xl max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border border-white/70 bg-white shadow-2xl"
           >
 
             {/* MODAL HEADER */}
 
-            <div className="flex items-start justify-between border-b border-slate-100 px-6 py-5">
+            <div className="flex items-start justify-between border-b border-slate-200 bg-gradient-to-r from-white to-blue-50/60 px-6 py-5">
 
               <div>
 
@@ -2066,7 +2031,7 @@ export default function ManageOrderPage() {
 
                             {item.order_item_product_image ? (
                               <img
-                                src={item.order_item_product_image}
+                                src={`/product/${item.order_item_product_image}`}
                                 alt={item.order_item_product_name}
                                 className="h-full w-full object-contain"
                               />
@@ -2351,12 +2316,12 @@ export default function ManageOrderPage() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="update-order-status-title"
-            className="w-full max-w-xl overflow-hidden rounded-2xl bg-white shadow-2xl"
+            className="order-dialog-enter w-full max-w-xl max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border border-white/70 bg-white shadow-2xl"
           >
 
             {/* MODAL HEADER */}
 
-            <div className="flex items-start justify-between border-b border-slate-100 px-6 py-5">
+            <div className="flex items-start justify-between border-b border-slate-200 bg-gradient-to-r from-white to-blue-50/60 px-6 py-5">
 
               <div>
 
@@ -2389,7 +2354,15 @@ export default function ManageOrderPage() {
 
             </div>
 
-            <form onSubmit={handleUpdateStatusSubmit}>
+            <form onSubmit={handleUpdateStatusSubmit} onInvalidCapture={(event) => {
+              event.preventDefault();
+              const field = event.target as HTMLInputElement | HTMLSelectElement;
+              const firstInvalid = event.currentTarget.querySelector("input:invalid, select:invalid, textarea:invalid");
+              if (field !== firstInvalid) return;
+              const label = field.labels?.[0]?.textContent?.replace(/\s*\*\s*$/, "").trim() || "thông tin đơn hàng";
+              field.focus();
+              notify("error", `Vui lòng kiểm tra ${label.toLowerCase()}. ${field.validationMessage}`);
+            }}>
 
               <div className="space-y-5 p-6">
 
@@ -2469,11 +2442,10 @@ export default function ManageOrderPage() {
 
                 {/* NEW STATUS */}
 
-                <div>
-
-                  <label
+                <div className="group">
+                      <label
                     htmlFor="order-processing-status"
-                    className="mb-2 block text-sm font-semibold text-slate-700"
+                    className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600"
                   >
                     Trạng thái mới{" "}
                     <span className="text-rose-500">*</span>
@@ -2485,12 +2457,9 @@ export default function ManageOrderPage() {
                     onChange={(event) => {
                       setSelectedProcessingStatus(event.target.value);
 
-                      if (statusFormError) {
-                        setStatusFormError("");
-                      }
                     }}
                     disabled={isUpdating}
-                    className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:bg-slate-50"
+                    className={INPUT_CLASS}
                   >
 
                     <option value="" disabled>
@@ -2566,20 +2535,7 @@ export default function ManageOrderPage() {
                   </div>
                 )}
 
-                {/* FORM ERROR */}
-
-                {statusFormError && (
-                  <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-
-                    <AlertCircle
-                      size={18}
-                      className="mt-0.5 shrink-0"
-                    />
-
-                    <p>{statusFormError}</p>
-
-                  </div>
-                )}
+                
 
               </div>
 
@@ -2653,11 +2609,11 @@ export default function ManageOrderPage() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="edit-order-title"
-            className="w-full max-w-3xl overflow-hidden rounded-2xl bg-white shadow-2xl"
+            className="order-dialog-enter w-full max-w-3xl max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-2xl border border-white/70 bg-white shadow-2xl"
           >
             {/* MODAL HEADER */}
 
-            <div className="flex items-start justify-between border-b border-slate-100 px-6 py-5">
+            <div className="flex items-start justify-between border-b border-slate-200 bg-gradient-to-r from-white to-blue-50/60 px-6 py-5">
               <div>
                 <div className="mb-2 inline-flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
                   <FilePenLine size={20} />
@@ -2686,7 +2642,15 @@ export default function ManageOrderPage() {
               </button>
             </div>
 
-            <form onSubmit={handleEditOrderSubmit}>
+            <form onSubmit={handleEditOrderSubmit} onInvalidCapture={(event) => {
+              event.preventDefault();
+              const field = event.target as HTMLInputElement | HTMLSelectElement;
+              const firstInvalid = event.currentTarget.querySelector("input:invalid, select:invalid, textarea:invalid");
+              if (field !== firstInvalid) return;
+              const label = field.labels?.[0]?.textContent?.replace(/\s*\*\s*$/, "").trim() || "thông tin đơn hàng";
+              field.focus();
+              notify("error", `Vui lòng kiểm tra ${label.toLowerCase()}. ${field.validationMessage}`);
+            }}>
               <div className="max-h-[65vh] space-y-6 overflow-y-auto p-6">
                 {/* ORDER SUMMARY */}
 
@@ -2728,8 +2692,8 @@ export default function ManageOrderPage() {
                   </h3>
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div>
-                      <label htmlFor="edit-recipient-name" className="mb-2 block text-sm font-semibold text-slate-700">
+                    <div className="group">
+                      <label htmlFor="edit-recipient-name" className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">
                         Tên người nhận <span className="text-rose-500">*</span>
                       </label>
                       <input
@@ -2739,12 +2703,12 @@ export default function ManageOrderPage() {
                         required
                         maxLength={150}
                         disabled={isSavingOrder}
-                        className="h-11 w-full rounded-xl border border-slate-200 px-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50"
+                        className={INPUT_CLASS}
                       />
                     </div>
 
-                    <div>
-                      <label htmlFor="edit-recipient-phone" className="mb-2 block text-sm font-semibold text-slate-700">
+                    <div className="group">
+                      <label htmlFor="edit-recipient-phone" className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">
                         Số điện thoại <span className="text-rose-500">*</span>
                       </label>
                       <input
@@ -2755,12 +2719,12 @@ export default function ManageOrderPage() {
                         required
                         maxLength={20}
                         disabled={isSavingOrder}
-                        className="h-11 w-full rounded-xl border border-slate-200 px-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50"
+                        className={INPUT_CLASS}
                       />
                     </div>
 
-                    <div className="sm:col-span-2">
-                      <label htmlFor="edit-address-line" className="mb-2 block text-sm font-semibold text-slate-700">
+                    <div className="group sm:col-span-2">
+                      <label htmlFor="edit-address-line" className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">
                         Địa chỉ <span className="text-rose-500">*</span>
                       </label>
                       <input
@@ -2770,12 +2734,12 @@ export default function ManageOrderPage() {
                         required
                         maxLength={255}
                         disabled={isSavingOrder}
-                        className="h-11 w-full rounded-xl border border-slate-200 px-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50"
+                        className={INPUT_CLASS}
                       />
                     </div>
 
-                    <div>
-                      <label htmlFor="edit-ward" className="mb-2 block text-sm font-semibold text-slate-700">
+                    <div className="group">
+                      <label htmlFor="edit-ward" className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">
                         Phường / xã <span className="text-rose-500">*</span>
                       </label>
                       <input
@@ -2785,12 +2749,12 @@ export default function ManageOrderPage() {
                         required
                         maxLength={150}
                         disabled={isSavingOrder}
-                        className="h-11 w-full rounded-xl border border-slate-200 px-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50"
+                        className={INPUT_CLASS}
                       />
                     </div>
 
-                    <div>
-                      <label htmlFor="edit-province" className="mb-2 block text-sm font-semibold text-slate-700">
+                    <div className="group">
+                      <label htmlFor="edit-province" className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">
                         Tỉnh / thành phố <span className="text-rose-500">*</span>
                       </label>
                       <input
@@ -2800,7 +2764,7 @@ export default function ManageOrderPage() {
                         required
                         maxLength={150}
                         disabled={isSavingOrder}
-                        className="h-11 w-full rounded-xl border border-slate-200 px-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50"
+                        className={INPUT_CLASS}
                       />
                     </div>
                   </div>
@@ -2815,8 +2779,8 @@ export default function ManageOrderPage() {
                   </h3>
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div>
-                      <label htmlFor="edit-delivery-method" className="mb-2 block text-sm font-semibold text-slate-700">
+                    <div className="group">
+                      <label htmlFor="edit-delivery-method" className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">
                         Phương thức giao hàng <span className="text-rose-500">*</span>
                       </label>
                       <select
@@ -2824,15 +2788,15 @@ export default function ManageOrderPage() {
                         value={editOrderForm.order_order_delivery_method_id}
                         onChange={(event) => handleEditOrderFieldChange("order_order_delivery_method_id", event.target.value)}
                         disabled={isSavingOrder}
-                        className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50"
+                        className={INPUT_CLASS}
                       >
                         <option value="1">Giao hàng tận nơi</option>
                         <option value="2">Nhận tại cửa hàng</option>
                       </select>
                     </div>
 
-                    <div>
-                      <label htmlFor="edit-payment-method" className="mb-2 block text-sm font-semibold text-slate-700">
+                    <div className="group">
+                      <label htmlFor="edit-payment-method" className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">
                         Phương thức thanh toán <span className="text-rose-500">*</span>
                       </label>
                       <select
@@ -2840,7 +2804,7 @@ export default function ManageOrderPage() {
                         value={editOrderForm.order_order_payment_method_id}
                         onChange={(event) => handleEditOrderFieldChange("order_order_payment_method_id", event.target.value)}
                         disabled={isSavingOrder}
-                        className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50"
+                        className={INPUT_CLASS}
                       >
                         <option value="1">Thanh toán khi nhận hàng (COD)</option>
                         <option value="2">Thanh toán qua MOMO</option>
@@ -2866,8 +2830,8 @@ export default function ManageOrderPage() {
                   </h3>
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div>
-                      <label htmlFor="edit-coupon-id" className="mb-2 block text-sm font-semibold text-slate-700">
+                    <div className="group">
+                      <label htmlFor="edit-coupon-id" className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">
                         Coupon ID
                       </label>
                       <input
@@ -2879,12 +2843,12 @@ export default function ManageOrderPage() {
                         onChange={(event) => handleEditOrderFieldChange("order_coupon_id", event.target.value)}
                         placeholder="Để trống nếu không áp dụng"
                         disabled={isSavingOrder}
-                        className="h-11 w-full rounded-xl border border-slate-200 px-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50"
+                        className={INPUT_CLASS}
                       />
                     </div>
 
-                    <div>
-                      <label htmlFor="edit-coupon-name" className="mb-2 block text-sm font-semibold text-slate-700">
+                    <div className="group">
+                      <label htmlFor="edit-coupon-name" className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">
                         Tên Coupon
                       </label>
                       <input
@@ -2893,12 +2857,12 @@ export default function ManageOrderPage() {
                         onChange={(event) => handleEditOrderFieldChange("order_coupon_name", event.target.value)}
                         placeholder="Tên coupon"
                         disabled={isSavingOrder}
-                        className="h-11 w-full rounded-xl border border-slate-200 px-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50"
+                        className={INPUT_CLASS}
                       />
                     </div>
 
-                    <div className="sm:col-span-2">
-                      <label htmlFor="edit-coupon-discount" className="mb-2 block text-sm font-semibold text-slate-700">
+                    <div className="group sm:col-span-2">
+                      <label htmlFor="edit-coupon-discount" className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">
                         Số tiền giảm từ Coupon (₫)
                       </label>
                       <input
@@ -2910,7 +2874,7 @@ export default function ManageOrderPage() {
                         onChange={(event) => handleEditOrderFieldChange("order_coupon_discount_amount", event.target.value)}
                         placeholder="Để trống nếu không áp dụng"
                         disabled={isSavingOrder}
-                        className="h-11 w-full rounded-xl border border-slate-200 px-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50"
+                        className={INPUT_CLASS}
                       />
                     </div>
                   </div>
@@ -2925,8 +2889,8 @@ export default function ManageOrderPage() {
                   </h3>
 
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div>
-                      <label htmlFor="edit-subtotal" className="mb-2 block text-sm font-semibold text-slate-700">
+                    <div className="group">
+                      <label htmlFor="edit-subtotal" className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">
                         Tổng tiền sản phẩm (₫) <span className="text-rose-500">*</span>
                       </label>
                       <input
@@ -2938,12 +2902,12 @@ export default function ManageOrderPage() {
                         value={editOrderForm.order_subtotal}
                         onChange={(event) => handleEditOrderFieldChange("order_subtotal", event.target.value)}
                         disabled={isSavingOrder}
-                        className="h-11 w-full rounded-xl border border-slate-200 px-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50"
+                        className={INPUT_CLASS}
                       />
                     </div>
 
-                    <div>
-                      <label htmlFor="edit-shipping-fee" className="mb-2 block text-sm font-semibold text-slate-700">
+                    <div className="group">
+                      <label htmlFor="edit-shipping-fee" className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">
                         Phí vận chuyển (₫) <span className="text-rose-500">*</span>
                       </label>
                       <input
@@ -2955,12 +2919,12 @@ export default function ManageOrderPage() {
                         value={editOrderForm.order_shipping_fee}
                         onChange={(event) => handleEditOrderFieldChange("order_shipping_fee", event.target.value)}
                         disabled={isSavingOrder}
-                        className="h-11 w-full rounded-xl border border-slate-200 px-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50"
+                        className={INPUT_CLASS}
                       />
                     </div>
 
-                    <div>
-                      <label htmlFor="edit-discount-amount" className="mb-2 block text-sm font-semibold text-slate-700">
+                    <div className="group">
+                      <label htmlFor="edit-discount-amount" className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">
                         Tổng giảm giá (₫) <span className="text-rose-500">*</span>
                       </label>
                       <input
@@ -2972,12 +2936,12 @@ export default function ManageOrderPage() {
                         value={editOrderForm.order_discount_amount}
                         onChange={(event) => handleEditOrderFieldChange("order_discount_amount", event.target.value)}
                         disabled={isSavingOrder}
-                        className="h-11 w-full rounded-xl border border-slate-200 px-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50"
+                        className={INPUT_CLASS}
                       />
                     </div>
 
-                    <div>
-                      <label htmlFor="edit-total-amount" className="mb-2 block text-sm font-semibold text-slate-700">
+                    <div className="group">
+                      <label htmlFor="edit-total-amount" className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">
                         Tổng thanh toán (₫) <span className="text-rose-500">*</span>
                       </label>
                       <input
@@ -2989,28 +2953,15 @@ export default function ManageOrderPage() {
                         value={editOrderForm.order_total_amount}
                         onChange={(event) => handleEditOrderFieldChange("order_total_amount", event.target.value)}
                         disabled={isSavingOrder}
-                        className="h-11 w-full rounded-xl border border-slate-200 px-3 text-sm font-semibold text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-50"
+                        className={INPUT_CLASS}
                       />
                     </div>
                   </div>
                 </section>
 
-                {/* EDIT NOTICE */}
+                
 
-                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
-                  <p className="text-xs leading-5 text-amber-800">
-                    Lưu ý: Modal này chỉ chỉnh sửa thông tin cấp đơn hàng. Trạng thái xử lý, trạng thái thanh toán và danh sách sản phẩm không được chỉnh sửa tại đây. Coupon và các khoản tiền cần được kiểm tra lại với quy tắc nghiệp vụ trước khi lưu.
-                  </p>
-                </div>
-
-                {/* FORM ERROR */}
-
-                {editOrderError && (
-                  <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
-                    <AlertCircle size={18} className="mt-0.5 shrink-0" />
-                    <p>{editOrderError}</p>
-                  </div>
-                )}
+                
               </div>
 
               {/* MODAL FOOTER */}
@@ -3065,9 +3016,9 @@ function DetailRow({
   value: string;
 }) {
   return (
-    <div className="flex items-start gap-3">
+    <div className="flex items-start gap-3 rounded-xl border border-slate-100 bg-slate-50/60 p-3 transition-colors hover:border-blue-200 hover:bg-blue-50/50">
 
-      <div className="mt-0.5 shrink-0 text-slate-400">
+      <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-white text-blue-600 shadow-sm">
         {icon}
       </div>
 
@@ -3129,7 +3080,7 @@ function StatCard({
   };
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+    <div className="group rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition-all duration-200 hover:border-blue-200 hover:shadow-md motion-safe:hover:-translate-y-0.5">
 
       <div className="flex items-center justify-between gap-3">
 
@@ -3153,7 +3104,7 @@ function StatCard({
         </div>
 
         <div
-          className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl ${styles[color].icon}`}
+          className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl transition-transform duration-200 motion-safe:group-hover:scale-110 ${styles[color].icon}`}
         >
           {icon}
         </div>
@@ -3165,6 +3116,52 @@ function StatCard({
       </p>
 
     </div>
+  );
+}
+
+
+// Tiêu đề cột dùng chung, nền sáng đồng bộ Admin.
+function TableHeading({ icon, children, center = false }: { icon: ReactNode; children: ReactNode; center?: boolean }) {
+  return (
+    <th scope="col" className={`border-b-2 border-b-blue-200 border-r border-r-blue-100 bg-blue-50 px-4 py-4 last:border-r-0 ${center ? "text-center" : "text-left"}`}>
+      <div className={`flex items-center gap-2 whitespace-nowrap ${center ? "justify-center" : ""}`}>
+        <span aria-hidden="true" className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-200 bg-white text-blue-600">{icon}</span>
+        <span className="text-[13px] font-semibold text-slate-700">{children}</span>
+      </div>
+    </th>
+  );
+}
+
+const TOAST_STYLES = {
+  success: { title: "Thành công", icon: CheckCircle2, iconClass: "bg-emerald-50 text-emerald-600", ring: "text-emerald-500" },
+  error: { title: "Thất bại", icon: CircleAlert, iconClass: "bg-rose-50 text-rose-600", ring: "text-rose-500" },
+  info: { title: "Thông báo", icon: Info, iconClass: "bg-blue-50 text-blue-600", ring: "text-blue-500" },
+};
+
+function OrderToast({ data, onClose }: { data: ToastData; onClose: (id: number) => void }) {
+  useEffect(() => {
+    const timer = window.setTimeout(() => onClose(data.id), TOAST_DURATION);
+    return () => window.clearTimeout(timer);
+  }, [data.id, onClose]);
+  const style = TOAST_STYLES[data.type];
+  const Icon = style.icon;
+  return createPortal(
+    <div className="pointer-events-none fixed right-3 top-4 z-[9999] w-[calc(100%_-_1.5rem)] max-w-[390px] sm:right-6 sm:top-6">
+      <div role={data.type === "error" ? "alert" : "status"} aria-atomic="true" className="order-toast-enter pointer-events-auto flex items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xl shadow-slate-900/10">
+        <div className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${style.iconClass}`}><Icon size={21} /></div>
+        <div className="min-w-0 flex-1 py-0.5">
+          <p className="text-sm font-semibold text-slate-900">{style.title}</p>
+          <p className="mt-1 max-h-32 overflow-y-auto break-words text-sm leading-5 text-slate-600">{data.message}</p>
+        </div>
+        <button type="button" onClick={() => onClose(data.id)} aria-label="Đóng thông báo" title="Đóng thông báo" className="relative grid h-8 w-8 shrink-0 place-items-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-2 focus-visible:outline-blue-500">
+          <svg viewBox="0 0 32 32" aria-hidden="true" className={`pointer-events-none absolute inset-0 h-8 w-8 -rotate-90 ${style.ring}`}>
+            <circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" strokeWidth="2" opacity=".15" />
+            <circle cx="16" cy="16" r="13" pathLength="100" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray="100 100" style={{ animation: `order-toast-countdown ${TOAST_DURATION}ms linear forwards` }} />
+          </svg>
+          <X size={15} />
+        </button>
+      </div>
+    </div>, document.body,
   );
 }
 
