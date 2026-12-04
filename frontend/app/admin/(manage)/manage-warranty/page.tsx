@@ -1,7 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
+  Info,
+  Settings2,
+  ChevronDown,
   Search,
   ShieldCheck,
   ShieldAlert,
@@ -96,6 +100,9 @@ interface WarrantyListResponse {
 }
 
 const PAGE_SIZE = 8;
+const TOAST_DURATION = 5000;
+type ToastData = { id: number; type: "success" | "error" | "info"; message: string };
+const INPUT_CLASS = "h-12 w-full min-w-0 rounded-xl border border-slate-300 bg-slate-50/70 text-sm text-slate-800 shadow-sm outline-none transition-all duration-200 placeholder:text-slate-400 hover:border-blue-400 hover:bg-white focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-500/10 disabled:cursor-not-allowed disabled:opacity-60";
 
 // ID trạng thái theo dữ liệu seed của Warranty Service.
 const REQUEST_STATUS_IDS = {
@@ -336,7 +343,14 @@ export default function ManageWarrantyPage() {
 
   const [requestFormError, setRequestFormError] = useState("");
 
-  const [successMessage, setSuccessMessage] = useState("");
+  const [toast, setToast] = useState<ToastData | null>(null);
+  const toastId = useRef(0);
+  const notify = useCallback((type: ToastData["type"], message: string) => {
+    setToast({ id: ++toastId.current, type, message });
+  }, []);
+  const dismissToast = useCallback((id: number) => {
+    setToast((current) => current?.id === id ? null : current);
+  }, []);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // ======================================================
@@ -346,6 +360,26 @@ export default function ManageWarrantyPage() {
   const [newRequestStatus, setNewRequestStatus] = useState<RequestStatusCode | "">("");
   const [updateRequestError, setUpdateRequestError] = useState("");
   const [isUpdatingRequest, setIsUpdatingRequest] = useState(false);
+
+  const reportRequestFormError = useCallback((message: string) => {
+    setRequestFormError(message);
+    notify("error", message);
+  }, [notify]);
+
+  const reportUpdateRequestError = useCallback((message: string) => {
+    setUpdateRequestError(message);
+    notify("error", message);
+  }, [notify]);
+
+  const reportStatsError = useCallback((message: string) => {
+    setStatsError(message);
+    notify("error", message);
+  }, [notify]);
+
+  const reportError = useCallback((message: string) => {
+    setError(message);
+    notify("error", message);
+  }, [notify]);
 
   function handleOpenUpdateRequest(request: WarrantyRequest) {
     if (getAllowedRequestStatuses(request).length === 0) return;
@@ -369,10 +403,10 @@ export default function ManageWarrantyPage() {
     if (isUpdatingRequest || !selectedWarranty || !selectedRequest) return;
 
     setUpdateRequestError("");
-    setSuccessMessage("");
+    setToast(null);
 
     if (!newRequestStatus || !getAllowedRequestStatuses(selectedRequest).includes(newRequestStatus)) {
-      setUpdateRequestError("Vui lòng chọn trạng thái mới hợp lệ.");
+      reportUpdateRequestError("Vui lòng chọn trạng thái mới hợp lệ.");
       return;
     }
 
@@ -390,7 +424,7 @@ export default function ManageWarrantyPage() {
 
       if (!updatedRequest || updatedRequest.warranty_request_id !== requestId) {
         setRefreshKey((prev) => prev + 1);
-        setUpdateRequestError("Phản hồi API không hợp lệ. Vui lòng đóng cửa sổ và mở lại chi tiết để kiểm tra trạng thái.");
+        reportUpdateRequestError("Phản hồi API không hợp lệ. Vui lòng đóng cửa sổ và mở lại chi tiết để kiểm tra trạng thái.");
         return;
       }
 
@@ -414,11 +448,11 @@ export default function ManageWarrantyPage() {
 
       setSelectedRequest(null);
       setNewRequestStatus("");
-      setSuccessMessage(response?.message || "Cập nhật trạng thái yêu cầu bảo hành thành công!");
+      notify("success", response?.message || "Cập nhật trạng thái yêu cầu bảo hành thành công!");
       setRefreshKey((prev) => prev + 1);
     } catch (error: unknown) {
       console.error("Update warranty request error:", error);
-      setUpdateRequestError(
+      reportUpdateRequestError(
         extractErrorMessage(error, "Không thể cập nhật trạng thái. Vui lòng thử lại."),
       );
     } finally {
@@ -440,29 +474,20 @@ export default function ManageWarrantyPage() {
     setRequestFormError("");
   }
 
-  useEffect(() => {
-    if (!successMessage) return;
-
-    const timer = setTimeout(() => {
-      setSuccessMessage("");
-    }, 5000);
-
-    return () => clearTimeout(timer);
-  }, [successMessage]);
 
   async function handleCreateRequestSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
     setRequestFormError("");
-    setSuccessMessage("");
+    setToast(null);
 
     if (!selectedWarranty) {
-      setRequestFormError("Không tìm thấy thông tin phiếu bảo hành!");
+      reportRequestFormError("Không tìm thấy thông tin phiếu bảo hành!");
       return;
     }
 
     if (!requestDescription.trim()) {
-      setRequestFormError("Vui lòng nhập mô tả tình trạng sản phẩm!");
+      reportRequestFormError("Vui lòng nhập mô tả tình trạng sản phẩm!");
       return;
     }
 
@@ -501,7 +526,7 @@ export default function ManageWarrantyPage() {
       handleCloseCreateRequest();
 
       // Thông báo thành công
-      setSuccessMessage(
+      notify("success", 
         response?.message || "Tạo yêu cầu bảo hành thành công!"
       );
 
@@ -511,7 +536,7 @@ export default function ManageWarrantyPage() {
     } catch (error: unknown) {
       console.error("Create warranty request error:", error);
 
-      setRequestFormError(
+      reportRequestFormError(
         extractErrorMessage(
           error,
           "Không thể tạo yêu cầu. Vui lòng thử lại."
@@ -544,7 +569,7 @@ export default function ManageWarrantyPage() {
         }
       } catch (err: unknown) {
         if (!cancelled) {
-          setStatsError(
+          reportStatsError(
             extractErrorMessage(
               err,
               "Không thể tải dữ liệu thống kê bảo hành.",
@@ -565,7 +590,7 @@ export default function ManageWarrantyPage() {
     return () => {
       cancelled = true;
     };
-  }, [refreshKey]);
+  }, [refreshKey, reportStatsError]);
 
   // ======================================================
   // SEARCH AND FILTER
@@ -595,7 +620,7 @@ export default function ManageWarrantyPage() {
         if (!cancelled) {
           setWarranties([]);
 
-          setError(
+          reportError(
             extractErrorMessage(
               err,
               "Không thể tải danh sách bảo hành.",
@@ -615,7 +640,7 @@ export default function ManageWarrantyPage() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [keyword, statusFilter, refreshKey]);
+  }, [keyword, statusFilter, refreshKey, reportError]);
 
   // ======================================================
   // CLOSE MODAL WITH ESCAPE
@@ -699,33 +724,17 @@ export default function ManageWarrantyPage() {
 
   return (
     <>
-      {/* SUCCESS TOAST */}
-{successMessage && (
-  <div className="fixed right-5 top-5 z-[100] flex w-[calc(100%-40px)] max-w-md items-start gap-3 rounded-xl border border-emerald-200 bg-white p-4 shadow-xl">
-    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
-      <CheckCircle2 size={22} />
-    </div>
-
-    <div className="min-w-0 flex-1">
-      <p className="font-semibold text-emerald-700">
-        Thành công
-      </p>
-
-      <p className="mt-1 text-sm text-slate-600">
-        {successMessage}
-      </p>
-    </div>
-
-    <button
-      type="button"
-      onClick={() => setSuccessMessage("")}
-      className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
-    >
-      <X size={18} />
-    </button>
-  </div>
-)}
-      <div className="min-h-full space-y-6">
+      <style>{`
+        @keyframes warranty-page-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes warranty-dialog-in { from { opacity: 0; transform: translateY(10px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+        @keyframes warranty-toast-countdown { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 100; } }
+        @media (prefers-reduced-motion: no-preference) {
+          .warranty-page-in { animation: warranty-page-in 350ms ease-out both; }
+          .warranty-dialog-in { animation: warranty-dialog-in 220ms ease-out both; }
+        }
+      `}</style>
+      {toast && <WarrantyToast key={toast.id} data={toast} onClose={dismissToast} />}
+      <div className="min-h-full space-y-6 warranty-page-in">
 
         {/* PAGE HEADER */}
 
@@ -739,7 +748,7 @@ export default function ManageWarrantyPage() {
               </span>
             </div>
 
-            <h1 className="mt-3 text-2xl font-bold tracking-tight text-slate-800">
+            <h1 className="mt-3 text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
               Quản lý bảo hành
             </h1>
 
@@ -753,10 +762,11 @@ export default function ManageWarrantyPage() {
             onClick={() => {
               resetFilters();
               retryLoad();
+              notify("info", "Đã đặt lại bộ lọc.");
             }}
-            className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-600 transition hover:bg-slate-50"
+            className="group inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 shadow-sm transition-all hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 active:scale-[0.98]"
           >
-            <RefreshCw size={16} />
+            <RefreshCw size={16} className="motion-safe:transition-transform motion-safe:duration-500 motion-safe:group-hover:rotate-180" />
             Đặt lại bộ lọc
           </button>
         </div>
@@ -829,7 +839,7 @@ export default function ManageWarrantyPage() {
 
           {/* SEARCH AND FILTER */}
 
-          <div className="border-b border-slate-100 p-5">
+          <div className="border-b border-slate-200 bg-gradient-to-r from-white to-slate-50 p-5">
             <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
 
               <div>
@@ -844,29 +854,36 @@ export default function ManageWarrantyPage() {
 
               <div className="flex flex-col gap-3 sm:flex-row">
 
-                <div className="relative sm:w-80">
+                <div className="group relative min-w-0 sm:w-80">
                   <Search
                     size={18}
-                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-900"
+                    className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 transition-colors group-focus-within:text-blue-600"
                   />
 
                   <input
                     value={keyword}
                     onChange={(event) => setKeyword(event.target.value)}
                     placeholder="Mã BH, đơn hàng, SKU, serial..."
-                    className="h-10 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    aria-label="Tìm kiếm bảo hành"
+                    className={`${INPUT_CLASS} pl-11 pr-10`}
                   />
+                  {keyword && <button type="button" aria-label="Xóa từ khóa" onClick={() => setKeyword("")} className="absolute right-2 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-slate-400 transition hover:bg-slate-200 hover:text-slate-700"><X size={16} /></button>}
                 </div>
 
+                <div className="group relative min-w-0 sm:w-56">
+                <ShieldCheck size={17} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 group-focus-within:text-blue-600" />
                 <select
+                  aria-label="Lọc theo trạng thái bảo hành"
                   value={statusFilter}
                   onChange={(event) => setStatusFilter(event.target.value)}
-                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-600 outline-none focus:border-blue-500"
+                  className={`${INPUT_CLASS} appearance-none pl-11 pr-9`}
                 >
                   <option value="ALL">Tất cả trạng thái</option>
                   <option value="ACTIVE">Đang bảo hành</option>
                   <option value="EXPIRED">Đã hết hạn</option>
                 </select>
+                <ChevronDown size={16} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 group-focus-within:text-blue-600" />
+                </div>
 
               </div>
             </div>
@@ -874,22 +891,31 @@ export default function ManageWarrantyPage() {
 
           {/* WARRANTY TABLE */}
 
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[1100px] text-left">
+          <div className="max-h-[65vh] overflow-auto overscroll-contain [scrollbar-color:#cbd5e1_transparent]" style={{ scrollbarWidth: "thin" }}>
+            <table className="w-full min-w-[1280px] table-fixed border-separate border-spacing-0 text-left">
+              <colgroup>
+                <col className="w-[23%]" />
+                <col className="w-[15%]" />
+                <col className="w-[16%]" />
+                <col className="w-[13%]" />
+                <col className="w-[12%]" />
+                <col className="w-[13%]" />
+                <col className="w-[8%]" />
+              </colgroup>
 
-              <thead className="bg-slate-50">
-                <tr className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  <th className="px-5 py-4">Sản phẩm</th>
-                  <th className="px-5 py-4">Mã bảo hành</th>
-                  <th className="px-5 py-4">Đơn hàng</th>
-                  <th className="px-5 py-4">Serial Number</th>
-                  <th className="px-5 py-4">Thời hạn</th>
-                  <th className="px-5 py-4">Trạng thái</th>
-                  <th className="px-5 py-4 text-center">Thao tác</th>
+              <thead className="sticky top-0 z-10 bg-blue-50 text-slate-700">
+                <tr>
+                  <TableHeading icon={<Package size={16} />}>Sản phẩm</TableHeading>
+                  <TableHeading icon={<ShieldCheck size={16} />}>Mã bảo hành</TableHeading>
+                  <TableHeading icon={<ShoppingBag size={16} />}>Đơn hàng</TableHeading>
+                  <TableHeading icon={<Barcode size={16} />}>Serial Number</TableHeading>
+                  <TableHeading icon={<CalendarDays size={16} />}>Thời hạn</TableHeading>
+                  <TableHeading icon={<Clock size={16} />}>Trạng thái</TableHeading>
+                  <TableHeading icon={<Settings2 size={16} />} center>Thao tác</TableHeading>
                 </tr>
               </thead>
 
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="[&>tr>td]:border-b [&>tr>td]:border-slate-100 [&>tr:last-child>td]:border-b-0">
 
                 {loading ? (
                   <tr>
@@ -950,15 +976,15 @@ export default function ManageWarrantyPage() {
                     return (
                       <tr
                         key={warranty.warranty_id}
-                        className="transition hover:bg-slate-50/80"
+                        className="group bg-white transition-colors duration-200 even:bg-slate-50/60 hover:bg-blue-50/80 focus-within:bg-blue-50/80"
                       >
 
                         {/* PRODUCT */}
 
-                        <td className="px-5 py-4">
+                        <td className="px-3 py-4 align-middle lg:px-4">
                           <div className="flex items-center gap-3">
 
-                            <div className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-xl border border-slate-100 bg-slate-50">
+                            <div className="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-xl border border-slate-200 bg-white p-1.5 transition-colors group-hover:border-blue-200">
                               {warranty.warranty_product_image ? (
                                 <img
                                   src={`/product/phone/${warranty.warranty_product_image}`}
@@ -974,11 +1000,11 @@ export default function ManageWarrantyPage() {
                             </div>
 
                             <div className="min-w-0">
-                              <p className="max-w-[230px] truncate font-semibold text-slate-800">
+                              <p className="break-words text-sm font-semibold text-slate-800">
                                 {warranty.warranty_product_name || "Chưa cập nhật tên sản phẩm"}
                               </p>
 
-                              <p className="mt-1 text-xs text-slate-500">
+                              <p className="mt-1 break-all text-xs text-slate-500">
                                 SKU: {warranty.warranty_sku}
                               </p>
 
@@ -992,8 +1018,8 @@ export default function ManageWarrantyPage() {
 
                         {/* WARRANTY CODE */}
 
-                        <td className="px-5 py-4">
-                          <p className="text-sm font-semibold text-slate-800">
+                        <td className="px-3 py-4 align-middle lg:px-4">
+                          <p className="break-all text-sm font-semibold text-slate-800">
                             {warranty.warranty_code}
                           </p>
 
@@ -1004,8 +1030,8 @@ export default function ManageWarrantyPage() {
 
                         {/* ORDER */}
 
-                        <td className="px-5 py-4">
-                          <p className="text-sm font-semibold text-slate-700">
+                        <td className="px-3 py-4 align-middle lg:px-4">
+                          <p className="break-all text-sm font-semibold text-slate-700">
                             {warranty.order_code}
                           </p>
 
@@ -1016,15 +1042,15 @@ export default function ManageWarrantyPage() {
 
                         {/* SERIAL */}
 
-                        <td className="px-5 py-4">
-                          <p className="text-sm font-medium text-slate-700">
+                        <td className="px-3 py-4 align-middle lg:px-4">
+                          <p className="break-all text-sm font-medium text-slate-700">
                             {warranty.warranty_serial_number || "—"}
                           </p>
                         </td>
 
                         {/* WARRANTY PERIOD */}
 
-                        <td className="px-5 py-4">
+                        <td className="px-3 py-4 align-middle lg:px-4">
                           <p className="text-sm text-slate-700">
                             {formatDate(warranty.warranty_start_date)}
                           </p>
@@ -1036,7 +1062,7 @@ export default function ManageWarrantyPage() {
 
                         {/* STATUS */}
 
-                        <td className="px-5 py-4">
+                        <td className="px-3 py-4 align-middle lg:px-4">
                           <span
                             className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${getWarrantyStatusStyle(status)}`}
                           >
@@ -1060,13 +1086,13 @@ export default function ManageWarrantyPage() {
 
                         {/* ACTION */}
 
-                        <td className="px-5 py-4 text-center">
+                        <td className="px-2 py-4 text-center align-middle">
                           <button
                             type="button"
                             title="Xem chi tiết bảo hành"
                             aria-label={`Xem chi tiết ${warranty.warranty_code}`}
                             onClick={() => handleOpenDetail(warranty)}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition hover:bg-blue-50 hover:text-blue-600"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-blue-100 bg-blue-50/70 text-blue-600 transition-all hover:border-blue-300 hover:bg-blue-100 active:scale-95 focus-visible:outline-2 focus-visible:outline-blue-500"
                           >
                             <Eye size={18} />
                           </button>
@@ -1083,7 +1109,7 @@ export default function ManageWarrantyPage() {
 
           {/* PAGINATION */}
 
-          <div className="flex flex-col justify-between gap-3 border-t border-slate-100 px-5 py-4 sm:flex-row sm:items-center">
+          <div className="flex flex-col justify-between gap-3 border-t border-slate-200 bg-slate-50/60 px-5 py-4 sm:flex-row sm:items-center">
 
             <p className="text-sm text-slate-500">
               Hiển thị{" "}
@@ -1148,12 +1174,12 @@ export default function ManageWarrantyPage() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="warranty-detail-title"
-            className="w-full max-w-3xl overflow-hidden rounded-2xl bg-white shadow-2xl"
+            className="warranty-dialog-in w-full max-w-4xl overflow-hidden rounded-2xl border border-white/70 bg-white shadow-2xl"
           >
 
             {/* MODAL HEADER */}
 
-            <div className="flex items-start justify-between border-b border-slate-100 px-6 py-5">
+            <div className="flex items-start justify-between border-b border-slate-200 bg-gradient-to-r from-white to-blue-50/70 px-6 py-5">
               <div>
                 <h2
                   id="warranty-detail-title"
@@ -1179,7 +1205,7 @@ export default function ManageWarrantyPage() {
 
             {/* MODAL CONTENT */}
 
-            <div className="max-h-[70vh] space-y-6 overflow-y-auto p-6">
+            <div className="max-h-[min(70vh,calc(100dvh-12rem))] space-y-6 overflow-y-auto overscroll-contain p-5 sm:p-6">
 
               {/* PRODUCT OVERVIEW */}
 
@@ -1415,7 +1441,7 @@ export default function ManageWarrantyPage() {
                       type="button"
                       onClick={handleOpenCreateRequest}
                       disabled={selectedWarranty.status?.warranty_status_code !== "ACTIVE"}
-                      className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white shadow-sm transition-all hover:bg-blue-700 hover:shadow-md active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <CirclePlus size={15} />
                       Thêm yêu cầu
@@ -1448,7 +1474,7 @@ export default function ManageWarrantyPage() {
                     {selectedWarranty.requests.map((request, index) => (
                       <div
                         key={request.warranty_request_id}
-                        className="rounded-xl border border-slate-200 bg-white p-4"
+                        className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm transition-all hover:border-blue-200 hover:shadow-md"
                       >
 
                         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
@@ -1548,7 +1574,7 @@ export default function ManageWarrantyPage() {
                             <button
                               type="button"
                               onClick={() => handleOpenUpdateRequest(request)}
-                              className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 transition hover:bg-blue-100"
+                              className="inline-flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 transition-all hover:border-blue-300 hover:bg-blue-100 active:scale-[0.98]"
                             >
                               <RefreshCw size={15} />
                               Cập nhật trạng thái
@@ -1571,7 +1597,7 @@ export default function ManageWarrantyPage() {
               <button
                 type="button"
                 onClick={() => setSelectedWarranty(null)}
-                className="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700"
+                className="rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-all hover:bg-blue-700 hover:shadow-md active:scale-[0.98]"
               >
                 Đóng
               </button>
@@ -1597,10 +1623,10 @@ export default function ManageWarrantyPage() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="create-warranty-request-title"
-            className="w-full max-w-xl overflow-hidden rounded-2xl bg-white shadow-2xl"
+            className="warranty-dialog-in w-full max-w-xl overflow-hidden rounded-2xl border border-white/70 bg-white shadow-2xl"
           >
             {/* HEADER */}
-            <div className="flex items-start justify-between border-b border-slate-100 px-6 py-5">
+            <div className="flex items-start justify-between border-b border-slate-200 bg-gradient-to-r from-white to-blue-50/70 px-6 py-5">
               <div>
                 <div className="mb-2 inline-flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
                   <FileText size={20} />
@@ -1629,7 +1655,7 @@ export default function ManageWarrantyPage() {
             </div>
 
             <form onSubmit={handleCreateRequestSubmit}>
-              <div className="space-y-5 p-6">
+              <div className="max-h-[min(65vh,calc(100dvh-14rem))] space-y-5 overflow-y-auto overscroll-contain p-5 sm:p-6">
 
                 {/* WARRANTY SUMMARY */}
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
@@ -1683,7 +1709,7 @@ export default function ManageWarrantyPage() {
                     onChange={(event) =>
                       setRequestType(event.target.value as "WARRANTY" | "REPAIR")
                     }
-                    className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    className={`${INPUT_CLASS} px-3`}
                   >
                     <option value="WARRANTY">
                       Bảo hành sản phẩm
@@ -1721,10 +1747,10 @@ export default function ManageWarrantyPage() {
                         setRequestFormError("");
                       }
                     }}
-                    rows={2}
+                    rows={4}
                     maxLength={500}
                     placeholder="Mô tả lỗi sản phẩm, tình trạng hiện tại hoặc vấn đề khách hàng phản ánh..."
-                    className="w-full resize-y rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm leading-6 text-slate-700 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    className={`${INPUT_CLASS.replace("h-12 ", "")} min-h-[120px] resize-y px-3 py-3 leading-6`}
                   />
 
                   <p className="mt-1.5 text-xs text-slate-400">
@@ -1754,7 +1780,7 @@ export default function ManageWarrantyPage() {
                 <button
                   type="submit"
                   disabled={isSubmitting}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-all hover:bg-blue-700 hover:shadow-md active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {isSubmitting ? (
                     <>
@@ -1788,9 +1814,9 @@ export default function ManageWarrantyPage() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="update-warranty-request-title"
-            className="w-full max-w-xl overflow-hidden rounded-2xl bg-white shadow-2xl"
+            className="warranty-dialog-in w-full max-w-xl overflow-hidden rounded-2xl border border-white/70 bg-white shadow-2xl"
           >
-            <div className="flex items-start justify-between border-b border-slate-100 px-6 py-5">
+            <div className="flex items-start justify-between border-b border-slate-200 bg-gradient-to-r from-white to-blue-50/70 px-6 py-5">
               <div>
                 <div className="mb-2 inline-flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
                   <RefreshCw size={20} />
@@ -1814,7 +1840,7 @@ export default function ManageWarrantyPage() {
             </div>
 
             <form onSubmit={handleUpdateRequestSubmit}>
-              <div className="max-h-[60vh] space-y-5 overflow-y-auto p-6">
+              <div className="max-h-[min(60vh,calc(100dvh-14rem))] space-y-5 overflow-y-auto overscroll-contain p-5 sm:p-6">
                 <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
                   <div>
                     <p className="text-xs text-slate-500">Mã yêu cầu</p>
@@ -1848,7 +1874,7 @@ export default function ManageWarrantyPage() {
                       setNewRequestStatus(event.target.value as RequestStatusCode | "");
                       setUpdateRequestError("");
                     }}
-                    className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:opacity-60"
+                    className={`${INPUT_CLASS} px-3`}
                     required
                   >
                     <option value="">-- Chọn trạng thái --</option>
@@ -1895,7 +1921,7 @@ export default function ManageWarrantyPage() {
                 <button
                   type="submit"
                   disabled={isUpdatingRequest || !newRequestStatus}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-all hover:bg-blue-700 hover:shadow-md active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {isUpdatingRequest ? (
                     <>
@@ -1932,9 +1958,9 @@ function DetailRow({
   value: string;
 }) {
   return (
-    <div className="flex items-start gap-3">
+    <div className="flex min-w-0 items-start gap-3 rounded-xl border border-slate-100 bg-slate-50/60 p-3 transition-colors hover:border-blue-200 hover:bg-blue-50/40">
 
-      <div className="mt-0.5 shrink-0 text-slate-400">
+      <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-white text-blue-600 shadow-sm">
         {icon}
       </div>
 
@@ -1987,7 +2013,7 @@ function StatCard({
   };
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+    <div className="group rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition-all duration-200 hover:border-blue-200 hover:shadow-md motion-safe:hover:-translate-y-0.5">
 
       <div className="flex items-center justify-between gap-3">
 
@@ -2009,7 +2035,7 @@ function StatCard({
         </div>
 
         <div
-          className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl ${styles[color].icon}`}
+          className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl transition-transform duration-200 motion-safe:group-hover:scale-110 ${styles[color].icon}`}
         >
           {icon}
         </div>
@@ -2021,5 +2047,51 @@ function StatCard({
       </p>
 
     </div>
+  );
+}
+
+
+function TableHeading({ icon, children, center = false }: { icon: React.ReactNode; children: React.ReactNode; center?: boolean }) {
+  return (
+    <th scope="col" className={`border-b-2 border-b-blue-200 border-r border-r-blue-100 px-3 py-3.5 last:border-r-0 ${center ? "text-center" : "text-left"}`}>
+      <div className={`flex items-center gap-2 ${center ? "justify-center" : ""}`}>
+        <span aria-hidden="true" className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600 shadow-sm">{icon}</span>
+        <span className="text-[13px] font-semibold leading-5 text-slate-700">{children}</span>
+      </div>
+    </th>
+  );
+}
+
+function WarrantyToast({ data, onClose }: { data: ToastData; onClose: (id: number) => void }) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => setVisible(true));
+    const timer = window.setTimeout(() => onClose(data.id), TOAST_DURATION);
+    return () => { window.cancelAnimationFrame(frame); window.clearTimeout(timer); };
+  }, [data.id, onClose]);
+  const styles = {
+    success: { title: "Thành công", icon: CheckCircle2, iconClass: "bg-emerald-50 text-emerald-600", ring: "text-emerald-500" },
+    error: { title: "Thất bại", icon: AlertCircle, iconClass: "bg-rose-50 text-rose-600", ring: "text-rose-500" },
+    info: { title: "Thông báo", icon: Info, iconClass: "bg-blue-50 text-blue-600", ring: "text-blue-500" },
+  } as const;
+  const style = styles[data.type];
+  const Icon = style.icon;
+  return createPortal(
+    <div className="pointer-events-none fixed right-3 top-4 z-[9999] w-[calc(100%_-_1.5rem)] max-w-[390px] sm:right-6 sm:top-6">
+      <div role={data.type === "error" ? "alert" : "status"} aria-atomic="true" className={`pointer-events-auto flex items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xl shadow-slate-900/10 transition-all duration-200 motion-reduce:transition-none ${visible ? "translate-x-0 opacity-100" : "translate-x-3 opacity-0"}`}>
+        <div className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${style.iconClass}`}><Icon size={21} /></div>
+        <div className="min-w-0 flex-1 py-0.5">
+          <p className="text-sm font-semibold text-slate-900">{style.title}</p>
+          <p className="mt-1 max-h-32 overflow-y-auto break-words text-sm leading-5 text-slate-600">{data.message}</p>
+        </div>
+        <button type="button" aria-label="Đóng thông báo" title="Đóng thông báo" onClick={() => onClose(data.id)} className="relative grid h-8 w-8 shrink-0 place-items-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-2 focus-visible:outline-blue-500">
+          <svg aria-hidden="true" viewBox="0 0 32 32" className={`pointer-events-none absolute inset-0 h-8 w-8 -rotate-90 ${style.ring}`}>
+            <circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" strokeWidth="2" opacity=".15" />
+            <circle cx="16" cy="16" r="13" pathLength="100" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray="100 100" style={{ animation: `warranty-toast-countdown ${TOAST_DURATION}ms linear forwards` }} />
+          </svg>
+          <X size={15} />
+        </button>
+      </div>
+    </div>, document.body,
   );
 }

@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { CheckCircle2, CircleAlert, Info, X, Plus, Tag, CalendarClock, FileText, CalendarDays, Ban, Hash, Percent, Layers, Settings2, Ticket, Wallet, Users, Clock, ChevronRight } from "lucide-react";
 import type { FormEvent } from "react";
 import { adminPromotionService } from "@/lib/axios/services/admin-services/promotion_service";
 
@@ -404,9 +406,25 @@ export default function ManagePromotionPage() {
   // ==========================================================
 
   const [promotions, setPromotions] = useState<Promotion[]>([]);
+  const [toast, setToast] = useState<PromotionToastData | null>(null);
+  const toastId = useRef(0);
+  const notify = useCallback((type: PromotionToastData["type"], message: string) => {
+    if (message) setToast({ id: ++toastId.current, type, message });
+  }, []);
+  const dismissToast = useCallback((id: number) => {
+    setToast((previous) => previous?.id === id ? null : previous);
+  }, []);
+  const setSuccessMessage = useCallback((message: string) => {
+    if (message) notify("success", message);
+    else setToast((previous) => previous?.type === "success" ? null : previous);
+  }, [notify]);
 
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [error, setErrorState] = useState("");
+  const setError = useCallback((message: string) => {
+    setErrorState(message);
+    if (message) notify("error", message);
+  }, [notify]);
 
   const [search, setSearch] = useState("");
 
@@ -431,8 +449,12 @@ export default function ManagePromotionPage() {
   const [createForm, setCreateForm] =
     useState<CreatePromotionForm>({ ...INITIAL_CREATE_FORM });
   const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState("");
-  const [successMessage, setSuccessMessage] = useState("");
+  const [createError, setCreateErrorState] = useState("");
+  const setCreateError = useCallback((message: string) => {
+    setCreateErrorState(message);
+    if (message) notify("error", message);
+  }, [notify]);
+
   const creatingRef = useRef(false);
   const createButtonRef = useRef<HTMLButtonElement>(null);
   const createDialogRef = useRef<HTMLDivElement>(null);
@@ -442,7 +464,11 @@ export default function ManagePromotionPage() {
   const [editState, setEditState] = useState<EditPromotionState | null>(null);
   const [editForm, setEditForm] = useState<UpdatePromotionForm | null>(null);
   const [updating, setUpdating] = useState(false);
-  const [updateError, setUpdateError] = useState("");
+  const [updateError, setUpdateErrorState] = useState("");
+  const setUpdateError = useCallback((message: string) => {
+    setUpdateErrorState(message);
+    if (message) notify("error", message);
+  }, [notify]);
   const updatingRef = useRef(false);
   const editDialogRef = useRef<HTMLDivElement>(null);
   const editNameRef = useRef<HTMLInputElement>(null);
@@ -453,7 +479,11 @@ export default function ManagePromotionPage() {
   const [addSkuPromotionId, setAddSkuPromotionId] = useState<number | null>(null);
   const [skuRows, setSkuRows] = useState<AddSkuRow[]>([]);
   const [addingSkus, setAddingSkus] = useState(false);
-  const [addSkuError, setAddSkuError] = useState("");
+  const [addSkuError, setAddSkuErrorState] = useState("");
+  const setAddSkuError = useCallback((message: string) => {
+    setAddSkuErrorState(message);
+    if (message) notify("error", message);
+  }, [notify]);
   const addingSkusRef = useRef(false);
   const nextSkuRowId = useRef(1);
   const addSkuDialogRef = useRef<HTMLDivElement>(null);
@@ -463,7 +493,11 @@ export default function ManagePromotionPage() {
   // UPDATE PROMOTION SKU
   const [editSkuState, setEditSkuState] = useState<EditSkuState | null>(null);
   const [updatingSku, setUpdatingSku] = useState(false);
-  const [updateSkuError, setUpdateSkuError] = useState("");
+  const [updateSkuError, setUpdateSkuErrorState] = useState("");
+  const setUpdateSkuError = useCallback((message: string) => {
+    setUpdateSkuErrorState(message);
+    if (message) notify("error", message);
+  }, [notify]);
   const updatingSkuRef = useRef(false);
   const editSkuDialogRef = useRef<HTMLDivElement>(null);
   const editSkuTypeRef = useRef<HTMLSelectElement>(null);
@@ -475,7 +509,11 @@ export default function ManagePromotionPage() {
   // DELETE PROMOTION SKU
   const [deleteSkuState, setDeleteSkuState] = useState<DeleteSkuState | null>(null);
   const [deletingSku, setDeletingSku] = useState(false);
-  const [deleteSkuError, setDeleteSkuError] = useState("");
+  const [deleteSkuError, setDeleteSkuErrorState] = useState("");
+  const setDeleteSkuError = useCallback((message: string) => {
+    setDeleteSkuErrorState(message);
+    if (message) notify("error", message);
+  }, [notify]);
   const [deleteSkuNeedsRefresh, setDeleteSkuNeedsRefresh] = useState(false);
   const deletingSkuRef = useRef(false);
   const deleteSkuDialogRef = useRef<HTMLDivElement>(null);
@@ -487,7 +525,11 @@ export default function ManagePromotionPage() {
   const [couponDialog, setCouponDialog] = useState<CouponDialogState | null>(null);
   const [couponForm, setCouponForm] = useState<CouponForm>({ ...INITIAL_COUPON_FORM });
   const [couponBusy, setCouponBusy] = useState(false);
-  const [couponError, setCouponError] = useState("");
+  const [couponError, setCouponErrorState] = useState("");
+  const setCouponError = useCallback((message: string) => {
+    setCouponErrorState(message);
+    if (message) notify("error", message);
+  }, [notify]);
   const [couponNeedsRefresh, setCouponNeedsRefresh] = useState(false);
   const couponBusyRef = useRef(false);
   const couponDialogRef = useRef<HTMLDivElement>(null);
@@ -498,7 +540,11 @@ export default function ManagePromotionPage() {
   // PUBLISH / CANCEL PROMOTION
   const [lifecycleDialog, setLifecycleDialog] = useState<LifecycleDialogState | null>(null);
   const [lifecycleBusy, setLifecycleBusy] = useState(false);
-  const [lifecycleError, setLifecycleError] = useState("");
+  const [lifecycleError, setLifecycleErrorState] = useState("");
+  const setLifecycleError = useCallback((message: string) => {
+    setLifecycleErrorState(message);
+    if (message) notify("error", message);
+  }, [notify]);
   const [lifecycleNeedsRefresh, setLifecycleNeedsRefresh] = useState(false);
   const [lifecycleNow, setLifecycleNow] = useState(0);
   const lifecycleBusyRef = useRef(false);
@@ -550,7 +596,7 @@ export default function ManagePromotionPage() {
     return () => {
       ignore = true;
     };
-  }, [reloadKey]);
+  }, [reloadKey, setError]);
 
   // ==========================================================
   // 4.3. STATISTICS
@@ -1665,12 +1711,6 @@ export default function ManagePromotionPage() {
     (target ?? createButtonRef.current)?.focus({ preventScroll: true });
   }, [lifecycleDialog]);
 
-  // TỰ ĐỘNG ẨN THÔNG BÁO THÀNH CÔNG
-  useEffect(() => {
-    if (!successMessage) return;
-    const timeout = window.setTimeout(() => setSuccessMessage(""), 5000);
-    return () => window.clearTimeout(timeout);
-  }, [successMessage]);
 
   // FOCUS CREATE MODAL VÀ KHÔI PHỤC FOCUS KHI ĐÓNG
   useEffect(() => {
@@ -1804,8 +1844,33 @@ export default function ManagePromotionPage() {
   // ==========================================================
 
   return (
-    <div className="min-h-screen bg-slate-50 p-4 md:p-6">
-      <div className="mx-auto max-w-[1800px] space-y-6">
+    <div className="promotion-ui min-h-screen bg-slate-50 p-4 md:p-6">
+      <style>{`
+        .promotion-ui input:not([type="checkbox"]):not([type="radio"]):not(:disabled):not([readonly]),
+        .promotion-ui select:not(:disabled), .promotion-ui textarea:not(:disabled):not([readonly]) {
+          border-color: #cbd5e1; background-color: #f8fafc; border-radius: 12px;
+          box-shadow: 0 1px 2px rgb(15 23 42 / 0.05); transition: background-color .2s, border-color .2s, box-shadow .2s;
+        }
+        .promotion-ui input:not([type="checkbox"]):not([type="radio"]):not(:disabled):not([readonly]), .promotion-ui select:not(:disabled) { min-height: 48px; }
+        .promotion-ui input:not(:disabled):not([readonly]):hover, .promotion-ui select:not(:disabled):hover, .promotion-ui textarea:not(:disabled):not([readonly]):hover { border-color: #93c5fd; background-color: white; }
+        .promotion-ui input:not(:disabled):not([readonly]):focus, .promotion-ui select:not(:disabled):focus, .promotion-ui textarea:not(:disabled):not([readonly]):focus { border-color: #3b82f6; background-color: white; box-shadow: 0 0 0 4px rgb(59 130 246 / .12); }
+        .promotion-ui button:not(:disabled) { cursor: pointer; }
+        .promotion-ui button:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
+        .promotion-ui button:not(:disabled):hover { filter: brightness(.99); }
+        .promotion-ui label { transition: color .18s ease; }
+        .promotion-ui div:focus-within > label { color: #2563eb; }
+        @keyframes promotion-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes promotion-toast-ring { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 100; } }
+        @media (prefers-reduced-motion: no-preference) {
+          .promotion-page-in { animation: promotion-enter .32s ease-out both; }
+          .promotion-dialog-in { animation: promotion-enter .22s ease-out both; }
+          .promotion-toast-in { animation: promotion-enter .2s ease-out both; }
+          .promotion-ui button { transition: background-color .18s, border-color .18s, color .18s, box-shadow .18s, transform .15s; }
+          .promotion-ui button:not(:disabled):active { transform: scale(.98); }
+        }
+      `}</style>
+
+      <div className="promotion-page-in mx-auto max-w-[1800px] space-y-6">
 
         {/* ================================================
             5.1. PAGE HEADER
@@ -1813,7 +1878,8 @@ export default function ManagePromotionPage() {
 
         <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
           <div>
-            <h1 className="text-2xl font-bold text-slate-900">
+            <div className="mb-2 flex items-center gap-2 text-sm text-slate-500"><span>Quản trị hệ thống</span><span aria-hidden="true"><ChevronRight size={14} /></span><span className="font-medium text-blue-600">Quản lý khuyến mãi</span></div>
+            <h1 className="text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
               Quản lý khuyến mãi
             </h1>
 
@@ -1828,9 +1894,9 @@ export default function ManagePromotionPage() {
             type="button"
             onClick={handleOpenCreate}
             disabled={loading || Boolean(error) || creating}
-            className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex h-12 items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            + Tạo chương trình
+            <Plus size={18} /> Tạo chương trình
           </button>
         </div>
 
@@ -1847,9 +1913,9 @@ export default function ManagePromotionPage() {
                 setStatusFilter(card.filter);
                 setCurrentPage(1);
               }}
-              className={`rounded-xl border bg-white p-4 text-left shadow-sm transition hover:shadow-md ${
+              className={`group rounded-2xl border bg-white p-4 text-left shadow-sm transition-all duration-200 hover:border-blue-300 hover:shadow-md motion-safe:hover:-translate-y-0.5 ${
                 statusFilter === card.filter
-                  ? "border-blue-500 ring-1 ring-blue-500"
+                  ? "border-blue-300 ring-2 ring-blue-100"
                   : card.border
               }`}
             >
@@ -1859,14 +1925,14 @@ export default function ManagePromotionPage() {
                 </span>
 
                 <span
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${card.background} ${card.color}`}
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-xs font-bold transition-transform motion-safe:group-hover:scale-110 ${card.background} ${card.color}`}
                 >
-                  {card.shortName}
+                  {(() => { const Icon = PROMOTION_STAT_ICONS[card.filter]; return <Icon size={19} aria-hidden="true" />; })()}
                 </span>
               </div>
 
               <p
-                className={`mt-4 text-3xl font-bold ${card.color}`}
+                className={`mt-4 text-3xl font-bold tabular-nums tracking-tight ${card.color}`}
               >
                 {loading || error ? "--" : card.value}
               </p>
@@ -1878,11 +1944,11 @@ export default function ManagePromotionPage() {
             5.3. PROMOTION LIST
         ================================================ */}
 
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
 
           {/* LIST HEADER */}
 
-          <div className="border-b border-slate-200 p-5">
+          <div className="border-b border-slate-200 bg-gradient-to-r from-white to-slate-50 p-5">
             <h2 className="text-lg font-semibold text-slate-900">
               Danh sách chương trình khuyến mãi
             </h2>
@@ -1900,7 +1966,7 @@ export default function ManagePromotionPage() {
 
             {/* SEARCH */}
 
-            <div className="relative flex-1">
+            <div className="group relative min-w-0 flex-1">
               <svg
                 aria-hidden="true"
                 xmlns="http://www.w3.org/2000/svg"
@@ -1908,7 +1974,7 @@ export default function ManagePromotionPage() {
                 viewBox="0 0 24 24"
                 strokeWidth={1.8}
                 stroke="currentColor"
-                className="absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400"
+                className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400 transition-colors group-focus-within:text-blue-600"
               >
                 <circle cx="11" cy="11" r="7" />
                 <path
@@ -1926,8 +1992,9 @@ export default function ManagePromotionPage() {
                   setCurrentPage(1);
                 }}
                 placeholder="Tìm kiếm chương trình khuyến mãi..."
-                className="h-11 w-full rounded-lg border border-slate-300 bg-white pl-10 pr-4 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                className="h-11 w-full rounded-lg border border-slate-300 bg-white pl-10 pr-10 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
               />
+              {search && <button type="button" aria-label="Xóa từ khóa" onClick={() => { setSearch(""); setCurrentPage(1); }} className="absolute right-2 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-slate-400 hover:bg-blue-50 hover:text-blue-600"><X size={16} /></button>}
             </div>
 
             {/* TYPE FILTER */}
@@ -1975,7 +2042,7 @@ export default function ManagePromotionPage() {
 
             <button
               type="button"
-              onClick={handleResetFilters}
+              onClick={() => { handleResetFilters(); notify("info", "Đã đặt lại bộ lọc."); }}
               className="h-11 rounded-lg border border-slate-300 px-4 text-sm font-medium text-slate-600 transition hover:bg-slate-50"
             >
               Đặt lại
@@ -2118,7 +2185,7 @@ export default function ManagePromotionPage() {
 
               <button
                 type="button"
-                onClick={handleResetFilters}
+                onClick={() => { handleResetFilters(); notify("info", "Đã đặt lại bộ lọc."); }}
                 className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
               >
                 Xóa bộ lọc
@@ -2130,29 +2197,25 @@ export default function ManagePromotionPage() {
                 PROMOTION TABLE
             ============================================ */
 
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[1450px] text-left text-sm">
-                <thead className="border-y border-slate-200 bg-slate-50">
-                  <tr className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                    <th className="px-5 py-4">ID</th>
+            <div className="overflow-x-auto overscroll-x-contain [scrollbar-color:#cbd5e1_transparent]">
+              <table className="w-full min-w-[1540px] text-left text-sm">
+                <thead className="border-y border-blue-200 bg-blue-50">
+                  <tr className="text-sm font-semibold text-slate-700">
+                    <th scope="col" className="border-b border-blue-200 px-5 py-4"><span className="flex items-center gap-2 whitespace-nowrap"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Hash size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">ID</span></span></th>
 
-                    <th className="min-w-[250px] px-5 py-4">
-                      Chương trình khuyến mãi
-                    </th>
+                    <th scope="col" className="border-b border-blue-200 min-w-[250px] px-5 py-4"><span className="flex items-center gap-2 whitespace-nowrap"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Tag size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">Chương trình khuyến mãi</span></span></th>
 
-                    <th className="px-5 py-4">Loại khuyến mãi</th>
+                    <th scope="col" className="border-b border-blue-200 px-5 py-4"><span className="flex items-center gap-2 whitespace-nowrap"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Layers size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">Loại khuyến mãi</span></span></th>
 
-                    <th className="px-5 py-4">Thời gian áp dụng</th>
+                    <th scope="col" className="border-b border-blue-200 px-5 py-4"><span className="flex items-center gap-2 whitespace-nowrap"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><CalendarClock size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">Thời gian áp dụng</span></span></th>
 
-                    <th className="px-5 py-4">Phạm vi áp dụng</th>
+                    <th scope="col" className="border-b border-blue-200 px-5 py-4"><span className="flex items-center gap-2 whitespace-nowrap"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Layers size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">Phạm vi áp dụng</span></span></th>
 
-                    <th className="px-5 py-4">Trạng thái</th>
+                    <th scope="col" className="border-b border-blue-200 px-5 py-4"><span className="flex items-center gap-2 whitespace-nowrap"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Clock size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">Trạng thái</span></span></th>
 
-                    <th className="px-5 py-4">Ngày tạo</th>
+                    <th scope="col" className="border-b border-blue-200 px-5 py-4"><span className="flex items-center gap-2 whitespace-nowrap"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><CalendarDays size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">Ngày tạo</span></span></th>
 
-                    <th className="px-5 py-4 text-center">
-                      Thao tác
-                    </th>
+                    <th scope="col" className="border-b border-blue-200 px-5 py-4 text-center"><span className="flex items-center gap-2 whitespace-nowrap justify-center"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Settings2 size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">Thao tác</span></span></th>
                   </tr>
                 </thead>
 
@@ -2170,7 +2233,7 @@ export default function ManagePromotionPage() {
                     return (
                       <tr
                         key={promotion.promotion_id}
-                        className="transition hover:bg-slate-50"
+                        className="group bg-white transition-colors duration-200 even:bg-slate-50/60 hover:bg-blue-50/80 focus-within:bg-blue-50/80"
                       >
                         {/* ID */}
 
@@ -2414,7 +2477,7 @@ export default function ManagePromotionPage() {
       {showCreateModal && (
         <div
           onClick={handleCloseCreate}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
         >
           <div
             ref={createDialogRef}
@@ -2423,9 +2486,9 @@ export default function ManagePromotionPage() {
             aria-modal="true"
             aria-labelledby="create-promotion-title"
             onClick={(event) => event.stopPropagation()}
-            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none"
+            className="flex max-h-[90vh] w-full max-w-2xl promotion-dialog-in flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl outline-none"
           >
-            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-5">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-gradient-to-r from-white to-blue-50/60 px-6 py-5">
               <div>
                 <h2 id="create-promotion-title" className="text-xl font-bold text-slate-900">
                   Tạo chương trình khuyến mãi
@@ -2580,7 +2643,7 @@ export default function ManagePromotionPage() {
       {editState && editForm && (
         <div
           onClick={handleCloseEdit}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
         >
           <div
             ref={editDialogRef}
@@ -2589,9 +2652,9 @@ export default function ManagePromotionPage() {
             aria-modal="true"
             aria-labelledby="edit-promotion-title"
             onClick={(event) => event.stopPropagation()}
-            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none"
+            className="flex max-h-[90vh] w-full max-w-2xl promotion-dialog-in flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl outline-none"
           >
-            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-5">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-gradient-to-r from-white to-blue-50/60 px-6 py-5">
               <div>
                 <h2 id="edit-promotion-title" className="text-xl font-bold text-slate-900">
                   Chỉnh sửa chương trình khuyến mãi
@@ -2739,11 +2802,11 @@ export default function ManagePromotionPage() {
           ADD PROMOTION SKUS MODAL
       ================================================== */}
       {addSkuPromotionId !== null && selectedPromotion && (
-        <div onClick={handleCloseAddSkus} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+        <div onClick={handleCloseAddSkus} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm">
           <div ref={addSkuDialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="add-skus-title"
             onClick={(event) => event.stopPropagation()}
-            className="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none">
-            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-6 py-5">
+            className="flex max-h-[90vh] w-full max-w-5xl promotion-dialog-in flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl outline-none">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-gradient-to-r from-white to-blue-50/60 px-6 py-5">
               <div className="min-w-0">
                 <h2 id="add-skus-title" className="text-xl font-bold text-slate-900">Thêm SKU khuyến mãi</h2>
                 <p className="mt-1 break-words text-sm text-slate-500">#{selectedPromotion.promotion_id} — {selectedPromotion.promotion_name}</p>
@@ -2820,11 +2883,11 @@ export default function ManagePromotionPage() {
           UPDATE PROMOTION SKU MODAL
       ================================================== */}
       {editSkuState && selectedPromotion && (
-        <div onClick={handleCloseEditSku} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+        <div onClick={handleCloseEditSku} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm">
           <div ref={editSkuDialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="edit-sku-title"
             onClick={(event) => event.stopPropagation()}
-            className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none">
-            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-6 py-5">
+            className="flex max-h-[90vh] w-full max-w-lg promotion-dialog-in flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl outline-none">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-gradient-to-r from-white to-blue-50/60 px-6 py-5">
               <div className="min-w-0">
                 <h2 id="edit-sku-title" className="text-xl font-bold text-slate-900">Chỉnh sửa SKU khuyến mãi</h2>
                 <p className="mt-1 break-words text-sm text-slate-500">#{selectedPromotion.promotion_id} — {selectedPromotion.promotion_name}</p>
@@ -2905,12 +2968,12 @@ export default function ManagePromotionPage() {
           DELETE PROMOTION SKU MODAL
       ================================================== */}
       {deleteSkuState && selectedPromotion && (
-        <div onClick={handleCloseDeleteSku} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+        <div onClick={handleCloseDeleteSku} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm">
           <div ref={deleteSkuDialogRef} tabIndex={-1} role="alertdialog" aria-modal="true"
             aria-labelledby="delete-sku-title" aria-describedby="delete-sku-description"
             onClick={(event) => event.stopPropagation()}
-            className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none">
-            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-6 py-5">
+            className="flex max-h-[90vh] w-full max-w-lg promotion-dialog-in flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl outline-none">
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-gradient-to-r from-white to-blue-50/60 px-6 py-5">
               <div className="flex min-w-0 items-center gap-3">
                 <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-red-100 text-red-600">
                   <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} className="h-5 w-5">
@@ -2980,11 +3043,11 @@ export default function ManagePromotionPage() {
           ADD / UPDATE / DELETE PROMOTION COUPON MODALS
       ================================================== */}
       {couponDialog && selectedPromotion && (
-        <div onClick={handleCloseCoupon} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+        <div onClick={handleCloseCoupon} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm">
           <div ref={couponDialogRef} tabIndex={-1} role={couponDialog.mode === "delete" ? "alertdialog" : "dialog"}
             aria-modal="true" aria-labelledby="coupon-dialog-title" onClick={(event) => event.stopPropagation()}
-            className={`flex max-h-[90vh] w-full ${couponDialog.mode === "delete" ? "max-w-lg" : "max-w-2xl"} flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none`}>
-            <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-6 py-5">
+            className={`flex max-h-[90vh] w-full ${couponDialog.mode === "delete" ? "max-w-lg" : "max-w-2xl"} promotion-dialog-in flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl outline-none`}>
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-gradient-to-r from-white to-blue-50/60 px-6 py-5">
               <div className="min-w-0">
                 <h2 id="coupon-dialog-title" className="text-xl font-bold text-slate-900">
                   {couponDialog.mode === "add" ? "Thêm Coupon" : couponDialog.mode === "edit" ? "Chỉnh sửa Coupon" : "Xác nhận xóa Coupon"}
@@ -3102,12 +3165,12 @@ export default function ManagePromotionPage() {
 
       {/* PUBLISH / CANCEL PROMOTION CONFIRMATION MODAL */}
       {lifecycleDialog && (
-        <div onClick={handleCloseLifecycle} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+        <div onClick={handleCloseLifecycle} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm">
           <div ref={lifecycleDialogRef} tabIndex={-1} role="alertdialog" aria-modal="true"
             aria-labelledby="lifecycle-dialog-title" aria-describedby="lifecycle-dialog-description"
             onClick={(event) => event.stopPropagation()}
-            className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl outline-none">
-            <div className="flex items-center gap-4 border-b border-slate-200 px-6 py-5">
+            className="flex max-h-[90vh] w-full max-w-xl promotion-dialog-in flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl outline-none">
+            <div className="flex items-center gap-4 border-b border-slate-200 bg-gradient-to-r from-white to-blue-50/60 px-6 py-5">
               <div className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-full ${lifecycleDialog.action === "publish" ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"}`}>
                 <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} className="h-6 w-6" strokeLinecap="round" strokeLinejoin="round">
                   {lifecycleDialog.action === "publish" ? <><path d="m22 2-7 20-4-9-9-4 20-7Z"/><path d="M22 2 11 13"/></> : <><circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/></>}
@@ -3174,17 +3237,7 @@ export default function ManagePromotionPage() {
         </div>
       )}
 
-      {/* SUCCESS TOAST */}
-      {successMessage && (
-        <div role="status" className="fixed right-4 top-4 z-[60] flex max-w-[calc(100%-2rem)] items-start gap-3 rounded-xl border border-emerald-200 bg-white p-4 shadow-xl sm:max-w-md">
-          <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-100 font-bold text-emerald-700">✓</span>
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold text-emerald-700">Thành công</p>
-            <p className="mt-1 break-words text-sm text-slate-600">{successMessage}</p>
-          </div>
-          <button type="button" aria-label="Đóng thông báo" onClick={() => setSuccessMessage("")} className="text-xl leading-none text-slate-400 hover:text-slate-700">×</button>
-        </div>
-      )}
+      {toast && <PromotionToast key={toast.id} data={toast} onClose={dismissToast} />}
 
       {/* ==================================================
           7. PROMOTION DETAIL MODAL
@@ -3193,19 +3246,19 @@ export default function ManagePromotionPage() {
       {selectedPromotion && !editState && addSkuPromotionId === null && !editSkuState && !deleteSkuState && !couponDialog && !lifecycleDialog && (
         <div
           onClick={handleCloseDetail}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm"
         >
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="promotion-detail-title"
             onClick={(event) => event.stopPropagation()}
-            className="flex max-h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl"
+            className="flex max-h-[90vh] w-full max-w-6xl promotion-dialog-in flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
           >
 
             {/* MODAL HEADER */}
 
-            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-5">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-gradient-to-r from-white to-blue-50/60 px-6 py-5">
               <div>
                 <h2
                   id="promotion-detail-title"
@@ -3398,22 +3451,22 @@ export default function ManagePromotionPage() {
                       <p className="text-sm text-slate-500">Chương trình chưa có sản phẩm được thêm vào.</p>
                     </div>
                   ) : (
-                    <div className="overflow-x-auto">
+                    <div className="overflow-x-auto overscroll-x-contain [scrollbar-color:#cbd5e1_transparent]">
                       <table className="w-full min-w-[720px] text-left text-sm">
-                        <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+                        <thead className="border-b border-blue-200 bg-blue-50 text-sm font-semibold text-slate-700">
                           <tr>
-                            <th scope="col" className="px-5 py-3">STT</th>
-                            <th scope="col" className="px-5 py-3">SKU</th>
-                            <th scope="col" className="px-5 py-3">Loại giảm giá</th>
-                            <th scope="col" className="px-5 py-3 text-right">Mức giảm</th>
+                            <th scope="col" className="border-b border-blue-200 px-5 py-3"><span className="flex items-center gap-2 whitespace-nowrap"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Hash size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">STT</span></span></th>
+                            <th scope="col" className="border-b border-blue-200 px-5 py-3"><span className="flex items-center gap-2 whitespace-nowrap"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Hash size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">SKU</span></span></th>
+                            <th scope="col" className="border-b border-blue-200 px-5 py-3"><span className="flex items-center gap-2 whitespace-nowrap"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Percent size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">Loại giảm giá</span></span></th>
+                            <th scope="col" className="border-b border-blue-200 px-5 py-3 text-right"><span className="flex items-center gap-2 whitespace-nowrap justify-end"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Wallet size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">Mức giảm</span></span></th>
                             {canEditPromotion(selectedPromotion) && (
-                              <th scope="col" className="px-5 py-3 text-center">Thao tác</th>
+                              <th scope="col" className="border-b border-blue-200 px-5 py-3 text-center"><span className="flex items-center gap-2 whitespace-nowrap justify-center"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Settings2 size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">Thao tác</span></span></th>
                             )}
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
                           {selectedSkus.map((sku, index) => (
-                            <tr key={sku.promotion_sku_id} className="hover:bg-slate-50">
+                            <tr key={sku.promotion_sku_id} className="bg-white transition-colors even:bg-slate-50/60 hover:bg-blue-50/80 focus-within:bg-blue-50/80">
                               <td className="px-5 py-4 text-slate-500">{index + 1}</td>
                               <td className="px-5 py-4 font-mono text-xs font-semibold text-slate-800">
                                 {sku.promotion_sku_sku}
@@ -3494,17 +3547,17 @@ export default function ManagePromotionPage() {
                       <p className="text-sm text-slate-500">Chương trình chưa có mã coupon được thêm vào.</p>
                     </div>
                   ) : (
-                    <div className="overflow-x-auto">
+                    <div className="overflow-x-auto overscroll-x-contain [scrollbar-color:#cbd5e1_transparent]">
                       <table className="w-full min-w-[1120px] text-left text-sm">
-                        <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+                        <thead className="border-b border-blue-200 bg-blue-50 text-sm font-semibold text-slate-700">
                           <tr>
-                            <th scope="col" className="px-4 py-3">Mã Coupon</th>
-                            <th scope="col" className="px-4 py-3">Loại giảm giá</th>
-                            <th scope="col" className="px-4 py-3 text-right">Mức giảm</th>
-                            <th scope="col" className="px-4 py-3 text-right">Đơn tối thiểu</th>
-                            <th scope="col" className="px-4 py-3 text-right">Giảm tối đa</th>
-                            <th scope="col" className="min-w-[150px] px-4 py-3">Lượt sử dụng</th>
-                            <th scope="col" className="px-4 py-3 text-center">Thao tác</th>
+                            <th scope="col" className="border-b border-blue-200 px-4 py-3"><span className="flex items-center gap-2 whitespace-nowrap"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Ticket size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">Mã Coupon</span></span></th>
+                            <th scope="col" className="border-b border-blue-200 px-4 py-3"><span className="flex items-center gap-2 whitespace-nowrap"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Percent size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">Loại giảm giá</span></span></th>
+                            <th scope="col" className="border-b border-blue-200 px-4 py-3 text-right"><span className="flex items-center gap-2 whitespace-nowrap justify-end"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Wallet size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">Mức giảm</span></span></th>
+                            <th scope="col" className="border-b border-blue-200 px-4 py-3 text-right"><span className="flex items-center gap-2 whitespace-nowrap justify-end"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Wallet size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">Đơn tối thiểu</span></span></th>
+                            <th scope="col" className="border-b border-blue-200 px-4 py-3 text-right"><span className="flex items-center gap-2 whitespace-nowrap justify-end"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Wallet size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">Giảm tối đa</span></span></th>
+                            <th scope="col" className="border-b border-blue-200 min-w-[150px] px-4 py-3"><span className="flex items-center gap-2 whitespace-nowrap"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Users size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">Lượt sử dụng</span></span></th>
+                            <th scope="col" className="border-b border-blue-200 px-4 py-3 text-center"><span className="flex items-center gap-2 whitespace-nowrap justify-center"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-blue-100 bg-white text-blue-600"><Settings2 size={15} aria-hidden="true" /></span><span className="text-[13px] font-semibold text-slate-700">Thao tác</span></span></th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
@@ -3518,7 +3571,7 @@ export default function ManagePromotionPage() {
                               : 0;
 
                             return (
-                              <tr key={coupon.promotion_coupon_id} className="hover:bg-slate-50">
+                              <tr key={coupon.promotion_coupon_id} className="bg-white transition-colors even:bg-slate-50/60 hover:bg-blue-50/80 focus-within:bg-blue-50/80">
                                 <td className="px-4 py-4">
                                   <span className="break-all rounded-md bg-purple-50 px-2.5 py-1.5 font-mono text-xs font-bold text-purple-700">
                                     {coupon.promotion_coupon_code}
@@ -3651,5 +3704,37 @@ export default function ManagePromotionPage() {
         </div>
       )}
     </div>
+  );
+}
+
+
+const PROMOTION_STAT_ICONS = { ALL: Tag, ACTIVE: CheckCircle2, SCHEDULED: CalendarClock, DRAFT: FileText, EXPIRED: Clock, CANCELLED: Ban };
+const TOAST_DURATION = 5000;
+type PromotionToastData = { id: number; type: "success" | "error" | "info"; message: string };
+const PROMOTION_TOAST_STYLES = {
+  success: { title: "Thành công", icon: CheckCircle2, iconClass: "bg-emerald-50 text-emerald-600", ringClass: "text-emerald-500" },
+  error: { title: "Thất bại", icon: CircleAlert, iconClass: "bg-rose-50 text-rose-600", ringClass: "text-rose-500" },
+  info: { title: "Thông báo", icon: Info, iconClass: "bg-blue-50 text-blue-600", ringClass: "text-blue-500" },
+};
+function PromotionToast({ data, onClose }: { data: PromotionToastData; onClose: (id: number) => void }) {
+  useEffect(() => {
+    const timer = window.setTimeout(() => onClose(data.id), TOAST_DURATION);
+    return () => window.clearTimeout(timer);
+  }, [data.id, onClose]);
+  const style = PROMOTION_TOAST_STYLES[data.type];
+  const Icon = style.icon;
+  return createPortal(
+    <div className="pointer-events-none fixed right-3 top-4 z-[9999] w-[calc(100%_-_1.5rem)] max-w-[390px] sm:right-6 sm:top-6">
+      <div role={data.type === "error" ? "alert" : "status"} aria-atomic="true" className="promotion-toast-in pointer-events-auto flex items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xl shadow-slate-900/10">
+        <div className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl ${style.iconClass}`}><Icon size={21} /></div>
+        <div className="min-w-0 flex-1 py-0.5"><p className="text-sm font-semibold text-slate-900">{style.title}</p><p className="mt-1 max-h-32 overflow-y-auto break-words text-sm leading-5 text-slate-600">{data.message}</p></div>
+        <button type="button" aria-label="Đóng thông báo" title="Đóng thông báo" onClick={() => onClose(data.id)} className="relative grid h-8 w-8 shrink-0 place-items-center rounded-full text-slate-400 transition hover:bg-slate-50 hover:text-slate-700 focus-visible:outline-2 focus-visible:outline-blue-500">
+          <svg viewBox="0 0 32 32" className={`pointer-events-none absolute inset-0 h-8 w-8 -rotate-90 ${style.ringClass}`} aria-hidden="true">
+            <circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" strokeWidth="2" opacity="0.15" />
+            <circle cx="16" cy="16" r="13" pathLength="100" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray="100 100" style={{ animation: `promotion-toast-ring ${TOAST_DURATION}ms linear forwards` }} />
+          </svg><X size={15} />
+        </button>
+      </div>
+    </div>, document.body,
   );
 }
