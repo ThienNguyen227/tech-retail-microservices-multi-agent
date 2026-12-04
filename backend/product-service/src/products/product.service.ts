@@ -1422,10 +1422,6 @@ export class ProductService {
     };
   }
 
-
-
-
-
   // 2. GET -> brand list by category slug
   async getBrandListByCategorySlug(slug: string): Promise<{brands: Brand[];}>
   {
@@ -1883,6 +1879,84 @@ export class ProductService {
       message: 'So sánh máy tính bảng thành công',
       count: orderedProducts.length,
       products: orderedProducts,
+    };
+  }
+
+  // 7. GET -> latest product
+  async getLatestProductsByCategorySlug(
+    categorySlug: string,
+  ): Promise<{
+    category: Category;
+    products: Product[];
+  }> {
+
+    // ==========================================
+    // 1. VALIDATE INPUT
+    // ==========================================
+
+    if (
+      typeof categorySlug !== 'string' ||
+      !categorySlug.trim()
+    ) {
+      throw new BadRequestException(
+        'Danh mục sản phẩm không được để trống',
+      );
+    }
+
+    categorySlug = categorySlug.trim();
+
+    // ==========================================
+    // 2. FIND CATEGORY
+    // ==========================================
+
+    const category = await this.categoryModel
+      .findOne({
+        slug: categorySlug,
+      })
+      .lean()
+      .exec();
+
+    if (!category) {
+      throw new NotFoundException(
+        `Không tìm thấy danh mục có slug '${categorySlug}'`,
+      );
+    }
+
+    // ==========================================
+    // 3. GET LATEST 10 PRODUCTS
+    // ==========================================
+
+    const products = await this.productModel
+      .find({
+        categoryId: category.id,
+      })
+      .sort({
+        _id: -1,
+      })
+      .limit(10)
+      .select({
+        _id: 1,
+        image: 1,
+        name: 1,
+        slug: 1,
+        brandId: 1,
+        categoryId: 1,
+        screenTech: 1,
+        screenSize: 1,
+        ram: 1,
+        ssd: 1,
+        variants: 1,
+      })
+      .lean()
+      .exec();
+
+    // ==========================================
+    // 4. RETURN RESULT
+    // ==========================================
+
+    return {
+      category,
+      products,
     };
   }
 }

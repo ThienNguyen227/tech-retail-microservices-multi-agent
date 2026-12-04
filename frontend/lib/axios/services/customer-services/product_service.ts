@@ -104,4 +104,18 @@ export const customerProductService = {
 
     return response.data;
   },
+
+  // 7. (GET) LATEST PRODUCTS BY CATEGORY
+  async getLatestProducts(category: string) {
+    const response = await customerAxios.get(
+      `${PRODUCT_SERVICE_URL}/latest-products`,
+      {
+        params: {
+          category,
+        },
+      },
+    );
+
+    return response.data;
+  },
 };
