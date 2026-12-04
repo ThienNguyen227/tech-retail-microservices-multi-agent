@@ -25,6 +25,7 @@ import { ProductDetailAdminModule } from './admin_session/product_detail/product
 import { ProductUpdateAdminModule } from './admin_session/product_update/product_update.module';
 import { ProductCreateAdminModule } from './admin_session/product_create/product_create.module';
 import { ProductVariantAdminModule } from './admin_session/product_variant/product_variant.module';
+import { DashboardAdminModule } from './admin_session/dashboard/dashboard.module';
 
 @Module({
   imports: [
@@ -68,7 +69,7 @@ import { ProductVariantAdminModule } from './admin_session/product_variant/produ
     ProductUpdateAdminModule,
     ProductCreateAdminModule,
     ProductVariantAdminModule,
-
+    DashboardAdminModule,
 
   ],
 })

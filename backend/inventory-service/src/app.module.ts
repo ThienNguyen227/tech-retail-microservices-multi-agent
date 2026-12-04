@@ -8,6 +8,7 @@ import { StockListModule } from './inventories/stock_list/stock_list.module';
 import { InventoryListModule } from './admin_session/inventory_list/inventory_list.module';
 import { Warehouse1Module } from './admin_session/warehouse_1/warehouse_1.module';
 import { CentralWarehouseModule } from './admin_session/central_warehouse/central_warehouse.module';
+import { DashboardAdminModule } from './admin_session/dashboard/dashboard.module';
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { CentralWarehouseModule } from './admin_session/central_warehouse/centra
     InventoryListModule,
     Warehouse1Module,
     CentralWarehouseModule,
+    DashboardAdminModule,
   ],
   controllers: [],
   providers: [],
