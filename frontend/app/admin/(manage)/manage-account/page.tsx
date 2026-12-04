@@ -1,7 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
+  Check,
+  CircleAlert,
+  Info,
+  ChevronDown,
   Search,
   Users,
   UserCheck,
@@ -22,6 +27,7 @@ import {
   UnlockKeyhole,
   Power,
   Pencil,
+  Settings2,
 } from "lucide-react";
 import { adminUserService } from "@/lib/axios/services/admin-services/user_service";
 import axios from "axios";
@@ -38,6 +44,19 @@ interface UserAccount {
 }
 
 const PAGE_SIZE = 8;
+const TOAST_DURATION = 5000;
+type ToastType = "success" | "error" | "info";
+type ToastData = { id: number; type: ToastType; message: string };
+
+const inputClass = "h-12 w-full min-w-0 rounded-xl border border-slate-300 bg-slate-50/70 px-4 text-sm text-slate-800 shadow-sm outline-none transition-all duration-200 placeholder:text-slate-400 hover:border-blue-400 hover:bg-white focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-500/10 disabled:cursor-not-allowed disabled:opacity-60";
+
+function getErrorMessage(err: unknown, fallback: string) {
+  if (axios.isAxiosError(err)) {
+    const message = err.response?.data?.message;
+    return Array.isArray(message) ? message.join(", ") || fallback : typeof message === "string" && message ? message : fallback;
+  }
+  return "Đã xảy ra lỗi không xác định.";
+}
 
 function formatDate(date?: string) {
   if (!date) return "—";
@@ -90,6 +109,16 @@ export default function ManageAccountPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
+  const [toast, setToast] = useState<ToastData | null>(null);
+  const toastId = useRef(0);
+
+  const notify = useCallback((type: ToastType, message: string) => {
+    setToast({ id: ++toastId.current, type, message });
+  }, []);
+
+  const dismissToast = useCallback((id: number) => {
+    setToast((prev) => prev?.id === id ? null : prev);
+  }, []);
 
   // Lấy dữ liệu tổng để thống kê
   useEffect(() => {
@@ -141,17 +170,9 @@ export default function ManageAccountPage() {
         if (!cancelled) {
           setUsers([]);
 
-          if (axios.isAxiosError(err)) {
-            const message = err.response?.data?.message;
-
-            setError(
-              Array.isArray(message)
-                ? message.join(", ")
-                : message || "Không thể tải danh sách tài khoản.",
-            );
-          } else {
-            setError("Đã xảy ra lỗi không xác định.");
-          }
+          const message = getErrorMessage(err, "Không thể tải danh sách tài khoản.");
+          setError(message);
+          notify("error", message);
 
           console.error("Get user list error:", err);
         }
@@ -166,7 +187,7 @@ export default function ManageAccountPage() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [keyword, roleFilter, statusFilter, refreshKey]);
+  }, [keyword, roleFilter, statusFilter, refreshKey, notify]);
 
   // Đóng modal bằng phím Escape
   useEffect(() => {
@@ -216,6 +237,7 @@ export default function ManageAccountPage() {
   const [confirmUser, setConfirmUser] = useState<UserAccount | null>(null);
 
   async function handleToggleStatus(user: UserAccount) {
+    if (updatingUserId !== null) return;
     const nextStatus = user.user_status === "ACTIVE" ? "BLOCKED" : "ACTIVE";
 
     setUpdatingUserId(user.user_id);
@@ -232,18 +254,9 @@ export default function ManageAccountPage() {
 
       setConfirmUser(null);
       setRefreshKey((key) => key + 1);
+      notify("success", nextStatus === "BLOCKED" ? "Khóa tài khoản thành công." : user.user_status === "BLOCKED" ? "Mở khóa tài khoản thành công." : "Kích hoạt tài khoản thành công.");
     } catch (err: unknown) {
-      if (axios.isAxiosError(err)) {
-        const message = err.response?.data?.message;
-
-        window.alert(
-          Array.isArray(message)
-            ? message.join(", ")
-            : message || "Không thể cập nhật trạng thái tài khoản.",
-        );
-      } else {
-        window.alert("Đã xảy ra lỗi không xác định.");
-      }
+      notify("error", getErrorMessage(err, "Không thể cập nhật trạng thái tài khoản."));
 
       console.error("Update user status error:", err);
     } finally {
@@ -251,7 +264,7 @@ export default function ManageAccountPage() {
     }
   }
 
-  // UPDATE USER STATUS
+  // UPDATE USER ACCOUNT
   type EditAccountForm = {
     user_name: string;
     user_email: string;
@@ -262,13 +275,11 @@ export default function ManageAccountPage() {
   const [editingUser, setEditingUser] = useState<UserAccount | null>(null);
   const [editForm, setEditForm] = useState<EditAccountForm | null>(null);
   const [saving, setSaving] = useState(false);
-  const [editError, setEditError] = useState("");
 
   async function handleUpdateAccount() {
-    if (!editingUser || !editForm) return;
+    if (!editingUser || !editForm || saving || editForm.roles.length === 0) return;
 
     setSaving(true);
-    setEditError("");
 
     try {
       await adminUserService.updateUser({
@@ -296,17 +307,9 @@ export default function ManageAccountPage() {
 
       setEditingUser(null);
       setEditForm(null);
+      notify("success", "Cập nhật tài khoản thành công.");
     } catch (err: unknown) {
-      if (axios.isAxiosError(err)) {
-        const message = err.response?.data?.message;
-        setEditError(
-          Array.isArray(message)
-            ? message.join(", ")
-            : message || "Không thể cập nhật tài khoản.",
-        );
-      } else {
-        setEditError("Đã xảy ra lỗi không xác định.");
-      }
+      notify("error", getErrorMessage(err, "Không thể cập nhật tài khoản."));
     } finally {
       setSaving(false);
     }
@@ -314,7 +317,17 @@ export default function ManageAccountPage() {
 
   return (
     <>
-      <div className="min-h-full space-y-6">
+      <style>{`
+        @keyframes account-page-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes account-dialog-in { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
+        @keyframes account-toast-countdown { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 100; } }
+        @media (prefers-reduced-motion: no-preference) {
+          .account-page-in { animation: account-page-in .35s ease-out both; }
+          .account-dialog-in { animation: account-dialog-in .2s ease-out both; }
+        }
+      `}</style>
+      {toast && <Toast key={toast.id} data={toast} onClose={dismissToast} />}
+      <div className="min-h-full space-y-6 account-page-in">
         {/* Tiêu đề */}
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
@@ -326,7 +339,7 @@ export default function ManageAccountPage() {
               </span>
             </div>
 
-            <h1 className="mt-3 text-2xl font-bold tracking-tight text-slate-800">
+            <h1 className="mt-3 text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
               Quản lý tài khoản
             </h1>
 
@@ -340,10 +353,11 @@ export default function ManageAccountPage() {
             onClick={() => {
               resetFilters();
               retryLoad();
+              notify("info", "Đã đặt lại bộ lọc.");
             }}
-            className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-600 transition hover:bg-slate-50"
+            className="group inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 shadow-sm transition-all hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 active:scale-[0.98]"
           >
-            <RefreshCw size={16} />
+            <RefreshCw size={16} className="transition-transform duration-500 group-hover:rotate-180 motion-reduce:transform-none" />
             Đặt lại bộ lọc
           </button>
         </div>
@@ -377,8 +391,8 @@ export default function ManageAccountPage() {
 
         {/* Danh sách tài khoản */}
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <div className="border-b border-slate-100 p-5">
-            <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
+          <div className="border-b border-slate-200 bg-gradient-to-r from-white to-slate-50 p-5">
+            <div className="flex flex-col gap-5">
               <div>
                 <h2 className="text-base font-bold text-slate-800">
                   Danh sách tài khoản
@@ -388,24 +402,29 @@ export default function ManageAccountPage() {
                 </p>
               </div>
 
-              <div className="flex flex-col gap-3 sm:flex-row">
-                <div className="relative sm:w-72">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
+                <div className="group relative sm:col-span-2 xl:col-span-1">
                   <Search
                     size={18}
-                    className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                    className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 transition-colors group-focus-within:text-blue-600"
                   />
                   <input
                     value={keyword}
                     onChange={(event) => setKeyword(event.target.value)}
                     placeholder="Tên, email hoặc số điện thoại..."
-                    className="h-10 w-full rounded-xl border border-slate-200 bg-white pl-10 pr-3 text-sm outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    aria-label="Tìm kiếm tài khoản"
+                    className={`${inputClass} pl-11 pr-10`}
                   />
+                  {keyword && <button type="button" aria-label="Xóa từ khóa" onClick={() => setKeyword("")} className="absolute right-2 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-slate-400 transition hover:bg-slate-200 hover:text-slate-700"><X size={16} /></button>}
                 </div>
 
+                <div className="group relative">
+                <ShieldCheck size={17} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 transition-colors group-focus-within:text-blue-600" />
                 <select
+                  aria-label="Lọc theo vai trò"
                   value={roleFilter}
                   onChange={(event) => setRoleFilter(event.target.value)}
-                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-600 outline-none focus:border-blue-500"
+                  className={`${inputClass} appearance-none pl-11 pr-10`}
                 >
                   <option value="ALL">Tất cả vai trò</option>
                   <option value="ADMIN">ADMIN</option>
@@ -413,11 +432,16 @@ export default function ManageAccountPage() {
                   <option value="EMPLOYEE">EMPLOYEE</option>
                   <option value="CUSTOMER">CUSTOMER</option>
                 </select>
+                <ChevronDown size={16} className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-slate-500 group-focus-within:text-blue-600" />
+                </div>
 
+                <div className="group relative">
+                <Power size={17} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 transition-colors group-focus-within:text-blue-600" />
                 <select
+                  aria-label="Lọc theo trạng thái"
                   value={statusFilter}
                   onChange={(event) => setStatusFilter(event.target.value)}
-                  className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-600 outline-none focus:border-blue-500"
+                  className={`${inputClass} appearance-none pl-11 pr-10`}
                 >
                   <option value="ALL">Tất cả trạng thái</option>
                   <option value="ACTIVE">ACTIVE</option>
@@ -425,25 +449,35 @@ export default function ManageAccountPage() {
                   {/* <option value="LOCKED">LOCKED</option> */}
                   <option value="BLOCKED">BLOCKED</option>
                 </select>
+                <ChevronDown size={16} className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-slate-500 group-focus-within:text-blue-600" />
+                </div>
               </div>
             </div>
           </div>
 
           {/* Bảng */}
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[950px] text-left">
-              <thead className="bg-slate-50">
-                <tr className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  <th className="px-5 py-4">Tài khoản</th>
-                  <th className="px-5 py-4">Số điện thoại</th>
-                  <th className="px-5 py-4">Vai trò</th>
-                  <th className="px-5 py-4">Ngày tạo</th>
-                  <th className="px-5 py-4">Trạng thái</th>
-                  <th className="px-5 py-4 text-center">Thao tác</th>
+          <div className="overflow-x-auto overscroll-x-contain [scrollbar-color:#cbd5e1_transparent]">
+            <table className="w-full min-w-[1160px] table-fixed border-separate border-spacing-0 text-left">
+              <colgroup>
+                <col className="w-[27%]" />
+                <col className="w-[14%]" />
+                <col className="w-[18%]" />
+                <col className="w-[15%]" />
+                <col className="w-[12%]" />
+                <col className="w-[14%]" />
+              </colgroup>
+              <thead className="bg-blue-50 text-slate-700">
+                <tr>
+                  <TableHeading icon={<UserRound size={17} />}>Tài khoản</TableHeading>
+                  <TableHeading icon={<Phone size={17} />}>Số điện thoại</TableHeading>
+                  <TableHeading icon={<ShieldCheck size={17} />}>Vai trò</TableHeading>
+                  <TableHeading icon={<CalendarDays size={17} />}>Ngày tạo</TableHeading>
+                  <TableHeading icon={<Power size={17} />}>Trạng thái</TableHeading>
+                  <TableHeading icon={<Settings2 size={17} />} center>Thao tác</TableHeading>
                 </tr>
               </thead>
 
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="[&>tr>td]:border-b [&>tr>td]:border-slate-100 [&>tr:last-child>td]:border-b-0">
                 {loading ? (
                   <tr>
                     <td colSpan={6} className="px-5 py-16 text-center">
@@ -490,33 +524,33 @@ export default function ManageAccountPage() {
                   paginatedUsers.map((user) => (
                     <tr
                       key={user.user_id}
-                      className="transition hover:bg-slate-50/80"
+                      className="group bg-white transition-colors duration-200 even:bg-slate-50/60 hover:bg-blue-50/80"
                     >
-                      <td className="px-5 py-4">
+                      <td className="px-4 py-4 align-middle first:pl-5">
                         <div className="flex items-center gap-3">
-                          <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-blue-50 text-sm font-bold text-blue-600">
+                          <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-blue-100 bg-blue-50 text-sm font-semibold text-blue-700 transition-colors group-hover:bg-blue-100">
                             {user.user_name?.charAt(0).toUpperCase() ?? "?"}
                           </div>
 
                           <div className="min-w-0">
-                            <p className="font-semibold text-slate-800">
+                            <p className="break-words font-semibold text-slate-800">
                               {user.user_name}
                             </p>
-                            <p className="mt-1 text-sm text-slate-500">
+                            <p className="mt-1 break-all text-sm text-slate-500">
                               {user.user_email}
                             </p>
-                            <p className="mt-1 text-xs text-slate-400">
+                            <p className="mt-1 break-all text-xs text-slate-400">
                               ID: {user.user_id}
                             </p>
                           </div>
                         </div>
                       </td>
 
-                      <td className="px-5 py-4 text-sm text-slate-600">
+                      <td className="break-words px-4 py-4 align-middle text-sm tabular-nums text-slate-600">
                         {user.user_phone}
                       </td>
 
-                      <td className="px-5 py-4">
+                      <td className="px-4 py-4 align-middle first:pl-5">
                         <div className="flex flex-wrap gap-1.5">
                           {user.roles.map((role) => (
                             <span
@@ -532,11 +566,11 @@ export default function ManageAccountPage() {
                         </div>
                       </td>
 
-                      <td className="px-5 py-4 text-sm text-slate-600">
+                      <td className="break-words px-4 py-4 align-middle text-sm tabular-nums text-slate-600">
                         {formatDate(user.user_created_at)}
                       </td>
 
-                      <td className="px-5 py-4">
+                      <td className="px-3 py-4 align-middle">
                         <span
                           className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${getStatusStyle(user.user_status)}`}
                         >
@@ -551,15 +585,15 @@ export default function ManageAccountPage() {
                         </span>
                       </td>
 
-                      <td className="px-5 py-4 text-center">
-                        <div className="flex items-center justify-center gap-1">
+                      <td className="px-3 py-4 text-center align-middle">
+                        <div className="flex items-center justify-center gap-1.5">
                           {/* Xem chi tiết */}
                           <button
                             type="button"
                             title="Xem chi tiết"
                             aria-label={`Xem chi tiết ${user.user_name}`}
                             onClick={() => setSelectedUser(user)}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition hover:bg-blue-50 hover:text-blue-600"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-blue-100 bg-blue-50/60 text-blue-600 transition-all hover:border-blue-200 hover:bg-blue-100 active:scale-95"
                           >
                             <Eye size={18} />
                           </button>
@@ -577,10 +611,10 @@ export default function ManageAccountPage() {
                             aria-label={`Cập nhật trạng thái ${user.user_name}`}
                             disabled={updatingUserId !== null}
                             onClick={() => setConfirmUser(user)}
-                            className={`inline-flex h-9 w-9 items-center justify-center rounded-lg transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                            className={`inline-flex h-9 w-9 items-center justify-center rounded-lg border transition-all active:scale-95 disabled:cursor-not-allowed disabled:opacity-50 ${
                               user.user_status === "ACTIVE"
-                                ? "text-rose-500 hover:bg-rose-50"
-                                : "text-emerald-600 hover:bg-emerald-50"
+                                ? "border-rose-100 bg-rose-50/60 text-rose-600 hover:bg-rose-100"
+                                : "border-emerald-100 bg-emerald-50/60 text-emerald-600 hover:bg-emerald-100"
                             }`}
                           >
                             {updatingUserId === user.user_id ? (
@@ -607,9 +641,8 @@ export default function ManageAccountPage() {
                                 user_phone: user.user_phone,
                                 roles: [...user.roles],
                               });
-                              setEditError("");
                             }}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 transition hover:bg-amber-50 hover:text-amber-600"
+                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-amber-100 bg-amber-50/60 text-amber-600 transition-all hover:border-amber-200 hover:bg-amber-100 active:scale-95"
                           >
                             <Pencil size={18} />
                           </button>
@@ -623,7 +656,7 @@ export default function ManageAccountPage() {
           </div>
 
           {/* Phân trang */}
-          <div className="flex flex-col justify-between gap-3 border-t border-slate-100 px-5 py-4 sm:flex-row sm:items-center">
+          <div className="flex flex-col justify-between gap-3 border-t border-slate-200 bg-slate-50/60 px-5 py-4 sm:flex-row sm:items-center">
             <p className="text-sm text-slate-500">
               Hiển thị{" "}
               <span className="font-semibold text-slate-700">
@@ -679,10 +712,10 @@ export default function ManageAccountPage() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="user-detail-title"
-            className="w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-2xl"
+            className="account-dialog-in w-full max-w-lg overflow-hidden rounded-2xl border border-white/70 bg-white shadow-2xl"
           >
             {/* Header modal */}
-            <div className="flex items-start justify-between border-b border-slate-100 px-6 py-5">
+            <div className="flex items-start justify-between border-b border-slate-200 bg-gradient-to-r from-white to-blue-50/60 px-6 py-5">
               <div>
                 <h2
                   id="user-detail-title"
@@ -814,7 +847,7 @@ export default function ManageAccountPage() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="confirm-status-title"
-            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl"
+            className="account-dialog-in w-full max-w-md rounded-2xl border border-white/70 bg-white p-6 shadow-2xl"
           >
             <div
               className={`mx-auto grid h-14 w-14 place-items-center rounded-full ${
@@ -905,9 +938,9 @@ export default function ManageAccountPage() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="edit-account-title"
-            className="w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-2xl"
+            className="account-dialog-in w-full max-w-lg overflow-hidden rounded-2xl border border-white/70 bg-white shadow-2xl"
           >
-            <div className="flex items-center justify-between border-b border-slate-100 px-6 py-5">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-gradient-to-r from-white to-blue-50/60 px-6 py-5">
               <div>
                 <h2
                   id="edit-account-title"
@@ -934,18 +967,31 @@ export default function ManageAccountPage() {
             </div>
 
             <form
+              noValidate
               onSubmit={(event) => {
                 event.preventDefault();
+                if (saving) return;
+                const invalid = event.currentTarget.querySelector<HTMLInputElement>("input:invalid");
+                if (invalid) {
+                  invalid.focus();
+                  notify("error", invalid.validity.typeMismatch ? "Email không hợp lệ." : `Vui lòng kiểm tra ${invalid.dataset.label || "thông tin tài khoản"}.`);
+                  return;
+                }
                 void handleUpdateAccount();
               }}
             >
               <div className="max-h-[65vh] space-y-5 overflow-y-auto p-6">
                 {/* Tên tài khoản */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-slate-700">
-                    Tên tài khoản
+                <div className="group">
+                  <label htmlFor="edit_user_name" className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">
+                    Tên tài khoản <span className="text-rose-500">*</span>
                   </label>
+                  <div className="relative">
+                  <UserRound size={17} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 transition-colors group-focus-within:text-blue-600" />
                   <input
+                    id="edit_user_name"
+                    data-label="tên tài khoản"
+                    disabled={saving}
                     required
                     maxLength={50}
                     value={editForm.user_name}
@@ -955,16 +1001,22 @@ export default function ManageAccountPage() {
                         user_name: event.target.value,
                       })
                     }
-                    className="h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    className={`${inputClass} pl-11`}
                   />
+                  </div>
                 </div>
 
                 {/* Email */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-slate-700">
-                    Email
+                <div className="group">
+                  <label htmlFor="edit_user_email" className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">
+                    Email <span className="text-rose-500">*</span>
                   </label>
+                  <div className="relative">
+                  <Mail size={17} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 transition-colors group-focus-within:text-blue-600" />
                   <input
+                    id="edit_user_email"
+                    data-label="email"
+                    disabled={saving}
                     type="email"
                     required
                     maxLength={255}
@@ -975,16 +1027,22 @@ export default function ManageAccountPage() {
                         user_email: event.target.value,
                       })
                     }
-                    className="h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    className={`${inputClass} pl-11`}
                   />
+                  </div>
                 </div>
 
                 {/* Số điện thoại */}
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-slate-700">
-                    Số điện thoại
+                <div className="group">
+                  <label htmlFor="edit_user_phone" className="mb-2 block text-sm font-semibold text-slate-700 transition-colors group-focus-within:text-blue-600">
+                    Số điện thoại <span className="text-rose-500">*</span>
                   </label>
+                  <div className="relative">
+                  <Phone size={17} className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 transition-colors group-focus-within:text-blue-600" />
                   <input
+                    id="edit_user_phone"
+                    data-label="số điện thoại"
+                    disabled={saving}
                     required
                     maxLength={20}
                     value={editForm.user_phone}
@@ -994,8 +1052,9 @@ export default function ManageAccountPage() {
                         user_phone: event.target.value,
                       })
                     }
-                    className="h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                    className={`${inputClass} pl-11`}
                   />
+                  </div>
                 </div>
 
                 {/* Vai trò */}
@@ -1004,18 +1063,19 @@ export default function ManageAccountPage() {
                     Phân quyền tài khoản
                   </h3>
 
-                  <div className="space-y-3">
-                    {["ADMIN", "MANAGER", "EMPLOYEE", "CUSTOMER"].map((role) => (
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {(["ADMIN", "MANAGER", "EMPLOYEE", "CUSTOMER"] as const).map((role) => (
                       <label
                         key={role}
-                        className={`flex cursor-pointer items-center gap-3 rounded-xl border p-3 transition ${
+                        className={`flex cursor-pointer items-center gap-2.5 rounded-xl border p-3 transition-all duration-200 focus-within:ring-2 focus-within:ring-blue-200 ${
                           editForm.roles.includes(role)
-                            ? "border-blue-300 bg-blue-50"
-                            : "border-slate-200 hover:bg-slate-50"
+                            ? "border-blue-400 bg-blue-50 shadow-sm"
+                            : "border-slate-300 bg-slate-50/60 hover:border-blue-300 hover:bg-white"
                         }`}
                       >
                         <input
                           type="checkbox"
+                          disabled={saving}
                           checked={editForm.roles.includes(role)}
                           onChange={() => {
                             setEditForm({
@@ -1025,7 +1085,7 @@ export default function ManageAccountPage() {
                                 : [...editForm.roles, role],
                             });
                           }}
-                          className="h-4 w-4 accent-blue-600"
+                          className="h-4 w-4 shrink-0 accent-blue-600"
                         />
 
                         <div className="flex-1">
@@ -1050,11 +1110,6 @@ export default function ManageAccountPage() {
                   </div>
                 </div>
 
-                {editError && (
-                  <p className="rounded-xl bg-rose-50 p-3 text-sm text-rose-600">
-                    {editError}
-                  </p>
-                )}
               </div>
 
               <div className="flex justify-end gap-3 border-t border-slate-100 bg-slate-50 px-6 py-4">
@@ -1091,6 +1146,33 @@ export default function ManageAccountPage() {
   );
 }
 
+// Tiêu đề dùng chung: đồng bộ kích thước, độ tương phản và icon.
+function TableHeading({
+  icon,
+  children,
+  center = false,
+}: {
+  icon: React.ReactNode;
+  children: React.ReactNode;
+  center?: boolean;
+}) {
+  return (
+    <th
+      scope="col"
+      className={`border-b-2 border-b-blue-200 border-r border-r-blue-100 px-4 py-4 last:border-r-0 first:pl-5 ${center ? "text-center" : "text-left"}`}
+    >
+      <div className={`flex items-center gap-2.5 whitespace-nowrap ${center ? "justify-center" : ""}`}>
+        <span aria-hidden="true" className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-blue-200 bg-white text-blue-600">
+          {icon}
+        </span>
+        <span className="text-sm font-semibold tracking-normal text-slate-700">
+          {children}
+        </span>
+      </div>
+    </th>
+  );
+}
+
 function DetailRow({
   icon,
   label,
@@ -1101,8 +1183,8 @@ function DetailRow({
   value: string;
 }) {
   return (
-    <div className="flex items-start gap-3">
-      <div className="mt-0.5 shrink-0 text-slate-400">{icon}</div>
+    <div className="flex items-start gap-3 rounded-xl border border-slate-100 bg-slate-50/60 p-3 transition-colors hover:border-blue-100 hover:bg-blue-50/30">
+      <div className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-white text-slate-500 shadow-sm">{icon}</div>
       <div className="min-w-0 flex-1">
         <p className="text-sm font-medium text-slate-500">{label}</p>
         <p className="mt-1 break-words text-sm font-semibold text-slate-800">
@@ -1142,7 +1224,7 @@ function StatCard({
   };
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+    <div className="group relative overflow-hidden rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition-all duration-200 hover:border-slate-300 hover:shadow-md motion-safe:hover:-translate-y-0.5">
       <div className="flex items-center justify-between">
         <div>
           <p className="text-sm font-medium text-slate-500">{title}</p>
@@ -1152,7 +1234,7 @@ function StatCard({
         </div>
 
         <div
-          className={`grid h-12 w-12 place-items-center rounded-xl ${styles[color].icon}`}
+          className={`grid h-12 w-12 place-items-center rounded-xl transition-transform duration-200 motion-safe:group-hover:scale-110 ${styles[color].icon}`}
         >
           {icon}
         </div>
@@ -1160,5 +1242,46 @@ function StatCard({
 
       <p className="mt-3 text-xs text-slate-400">{description}</p>
     </div>
+  );
+}
+
+
+// Toast: tự đóng sau 5 giây, có nút X và vòng tròn đếm ngược.
+const toastStyles = {
+  success: { title: "Thành công", icon: Check, iconClass: "bg-emerald-50 text-emerald-600", ringClass: "text-emerald-500" },
+  error: { title: "Thất bại", icon: CircleAlert, iconClass: "bg-red-50 text-red-600", ringClass: "text-red-500" },
+  info: { title: "Thông báo", icon: Info, iconClass: "bg-blue-50 text-blue-600", ringClass: "text-blue-500" },
+};
+
+function Toast({ data, onClose }: { data: ToastData; onClose: (id: number) => void }) {
+  const [visible, setVisible] = useState(false);
+  const closeRef = useRef(onClose);
+  useEffect(() => { closeRef.current = onClose; }, [onClose]);
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => setVisible(true));
+    const timer = window.setTimeout(() => closeRef.current(data.id), TOAST_DURATION);
+    return () => { window.cancelAnimationFrame(frame); window.clearTimeout(timer); };
+  }, [data.id]);
+
+  const style = toastStyles[data.type];
+  const Icon = style.icon;
+  return createPortal(
+    <div className="pointer-events-none fixed right-3 top-4 z-[9999] w-[calc(100%_-_1.5rem)] max-w-[390px] sm:right-6 sm:top-6">
+
+      <div role={data.type === "error" ? "alert" : "status"} aria-atomic="true" className={`pointer-events-auto flex items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xl shadow-slate-900/10 transition-all duration-200 motion-reduce:transition-none ${visible ? "translate-x-0 opacity-100" : "translate-x-3 opacity-0"}`}>
+        <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${style.iconClass}`}><Icon size={21} strokeWidth={2} /></div>
+        <div className="min-w-0 flex-1 py-0.5">
+          <p className="text-sm font-semibold text-slate-900">{style.title}</p>
+          <p className="mt-1 max-h-32 overflow-y-auto break-words text-sm leading-5 text-slate-600">{data.message}</p>
+        </div>
+        <button type="button" aria-label="Đóng thông báo" title="Đóng thông báo" onClick={() => onClose(data.id)} className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-slate-400 transition hover:bg-slate-50 hover:text-slate-700 focus-visible:outline-2 focus-visible:outline-blue-500">
+          <svg viewBox="0 0 32 32" className={`pointer-events-none absolute inset-0 h-8 w-8 -rotate-90 ${style.ringClass}`} aria-hidden="true">
+            <circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" strokeWidth="2" opacity="0.15" />
+            <circle cx="16" cy="16" r="13" pathLength="100" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray="100 100" style={{ animation: `account-toast-countdown ${TOAST_DURATION}ms linear forwards` }} />
+          </svg>
+          <X size={15} />
+        </button>
+      </div>
+    </div>, document.body,
   );
 }
