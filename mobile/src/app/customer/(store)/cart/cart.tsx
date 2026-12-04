@@ -1,8 +1,11 @@
 import { CustomerToast, useCustomerToast } from '@/components/customer-toast';
+import { LinearGradient } from 'expo-linear-gradient';
 import {
   ChevronLeft,
+  ChevronDown,
+  ArrowLeft,
   Banknote,
-  CreditCard,
+  Ticket,
   Clock,
   MapPin,
   Phone,
@@ -16,12 +19,13 @@ import {
   Plus,
   CircleDot,
   Circle,
+  AlertCircle,
   AlertTriangle,
   CheckCircle2,
   RefreshCw,
 } from 'lucide-react-native';
 import { StoreScrollView } from '@/components/store-scroll-to-top';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
 import {
   ActivityIndicator,
@@ -46,6 +50,10 @@ import { customerCartService } from '@/lib/axios/services/customer-services/cart
 import { customerBranchService } from '@/lib/axios/services/customer-services/branch_service';
 import { customerPromotionService } from '@/lib/axios/services/customer-services/promotion_service';
 import { customerOrderService } from '@/lib/axios/services/customer-services/order_service';
+import {
+  customerInventoryService,
+  type ProductStock,
+} from '@/lib/axios/services/customer-services/inventory_service';
 
 const imageUrl = (image: string, attempt = 0) => {
   if (/^https?:\/\//.test(image)) return image;
@@ -165,6 +173,17 @@ type ItemPricing = {
 
 type CartConfirmation = { kind: 'remove'; sku: string } | { kind: 'clear' };
 
+type StockSnapshot = {
+  cart: Cart;
+  attempt: number;
+  products: Map<string, ProductStock>;
+  error: string;
+};
+
+const STOCK_BATCH_SIZE = 100;
+const STOCK_TIMEOUT_MS = 8000;
+const CENTRAL_BRANCH_ID = 10;
+
 const PAYMENT_METHODS = [
   {
     code: 'COD',
@@ -180,9 +199,9 @@ const PAYMENT_METHODS = [
   },
   {
     code: 'VNPAY',
-    name: 'Cổng thanh toán VNPAY',
-    description: 'Thanh toán qua cổng VNPAY',
-    icon: CreditCard,
+    name: 'Ví điện tử VNPAY',
+    description: 'Thanh toán qua ứng dụng Ví VNPAY',
+    icon: Wallet,
   },
 ];
 
@@ -290,6 +309,99 @@ function readCart(response: unknown): Cart {
   return cart as Cart;
 }
 
+function getAvailableStock(stock: ProductStock | undefined, branchId: number | null) {
+  if (!stock) return undefined;
+  if (!stock.found) return 0;
+  if (branchId === null) return stock.total_quantity;
+  return stock.inventories.find((inventory) => inventory.branch_id === branchId)
+    ?.quantity ?? 0;
+}
+
+function ProductStockDetails({
+  stock,
+  loading,
+  branchId,
+  quantity,
+  getBranchName,
+}: {
+  stock?: ProductStock;
+  loading: boolean;
+  branchId: number | null;
+  quantity: number;
+  getBranchName: (id: number) => string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  if (loading) {
+    return (
+      <View className="mt-2 flex-row items-center gap-2" accessibilityLiveRegion="polite">
+        <ActivityIndicator size="small" color="#16817c" />
+        <Text className="text-xs text-slate-500">Đang kiểm tra tồn kho…</Text>
+      </View>
+    );
+  }
+  if (!stock) {
+    return <Text className="mt-2 text-xs text-amber-700">Chưa xác nhận tồn kho</Text>;
+  }
+  if (!stock.found) {
+    return <Text className="mt-2 text-xs text-red-700">Không tìm thấy SKU trong kho</Text>;
+  }
+
+  const available = getAvailableStock(stock, branchId) ?? 0;
+  const badgeColor = available === 0
+    ? { background: 'bg-red-50', text: 'text-red-700', icon: '#b91c1c' }
+    : available < quantity
+      ? { background: 'bg-amber-50', text: 'text-amber-800', icon: '#92400e' }
+      : { background: 'bg-teal-50', text: 'text-teal-700', icon: '#0f766e' };
+  const branchName = branchId === null ? 'Toàn hệ thống' : getBranchName(branchId);
+
+  return (
+    <View className="mt-2 gap-1">
+      <View className={`flex-row items-center gap-1.5 self-start rounded-md px-2 py-1.5 ${badgeColor.background}`}>
+        <Store size={13} color={badgeColor.icon} />
+        <Text className={`shrink text-xs font-semibold ${badgeColor.text}`} accessibilityLiveRegion="polite">
+          {branchName}: {available === 0 ? 'Hết hàng (0)' : `Còn ${available} sản phẩm`}
+        </Text>
+      </View>
+      {branchId !== null && (
+        <Text className="text-xs text-slate-500">Tổng tồn kho: {stock.total_quantity} sản phẩm</Text>
+      )}
+      {stock.inventories.length > 0 && (
+        <>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded }}
+            onPress={() => setExpanded((previous) => !previous)}
+            className="min-h-11 flex-row items-center gap-2 self-start"
+          >
+            <Text className="shrink text-xs font-semibold text-teal-700">
+              Tồn kho từng chi nhánh ({stock.inventories.length})
+            </Text>
+            <ChevronDown
+              size={14}
+              color="#0f766e"
+              style={{ transform: [{ rotate: expanded ? '180deg' : '0deg' }] }}
+            />
+          </Pressable>
+          {expanded && (
+            <View className="gap-2 rounded-lg border border-slate-100 bg-slate-50 p-2">
+              {stock.inventories.map((inventory) => (
+                <View key={inventory.inventory_id} className="flex-row justify-between gap-2">
+                  <Text className="flex-1 text-xs text-slate-600">
+                    {getBranchName(inventory.branch_id)}
+                  </Text>
+                  <Text className={`text-xs font-semibold ${inventory.quantity > 0 ? 'text-teal-700' : 'text-slate-500'}`}>
+                    {inventory.quantity > 0 ? inventory.quantity : '0 · Hết hàng'}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          )}
+        </>
+      )}
+    </View>
+  );
+}
+
 function ServiceErrorPanel({
   title, message, onRetry, retrying = false,
 }: {
@@ -301,7 +413,7 @@ function ServiceErrorPanel({
   return (
     <View className="rounded-xl border border-amber-200 bg-amber-50 p-3">
       <View className="flex-row items-center gap-2">
-        <AlertTriangle size={16} color="#b45309" />
+        <AlertCircle size={16} color="#b45309" />
         <Text className="flex-1 font-semibold text-amber-900">{title}</Text>
       </View>
       <Text className="mt-1 text-sm text-amber-800" accessibilityLiveRegion="polite">
@@ -342,6 +454,8 @@ export default function CartPage() {
   const [clearing, setClearing] = useState(false);
   const [updatingSkus, setUpdatingSkus] = useState<Set<string>>(new Set());
   const [confirmation, setConfirmation] = useState<CartConfirmation | null>(null);
+  const [stockAttempt, setStockAttempt] = useState(0);
+  const [stockSnapshot, setStockSnapshot] = useState<StockSnapshot | null>(null);
 
   const [directPromotions, setDirectPromotions] = useState<
     Record<string, DirectPromotion | null>
@@ -381,6 +495,23 @@ export default function CartPage() {
   const [checkingOut, setCheckingOut] = useState(false);
 
   const items = useMemo(() => cart?.items ?? [], [cart]);
+  const currentStock =
+    stockSnapshot?.cart === cart && stockSnapshot.attempt === stockAttempt
+      ? stockSnapshot
+      : null;
+  const stockLoading = items.length > 0 && !currentStock;
+  const stockError = currentStock?.error;
+  const stockBranchId = !deliveryInfo
+    ? null
+    : deliveryInfo.type === 'DELIVERY'
+      ? CENTRAL_BRANCH_ID
+      : Number(deliveryInfo.branch?.branch_id);
+  const getStockBranchName = (branchId: number) =>
+    branchId === CENTRAL_BRANCH_ID
+      ? 'Kho tổng'
+      : branches.find((branch) => Number(branch.branch_id) === branchId)?.branch_name
+        ?? `Chi nhánh ${branchId}`;
+
   const activeCoupon = promotionError || couponError ? null : selectedCoupon;
   const priceLoading = promotionLoading || Boolean(activeCoupon && couponLoading);
 
@@ -463,6 +594,82 @@ export default function CartPage() {
     : 0;
 
   const totalAmount = Math.max(0, subtotal - couponDiscount);
+
+  useEffect(() => {
+    if (!cart?.items.length) return;
+
+    const controller = new AbortController();
+    const snapshot = { cart, attempt: stockAttempt };
+    const showStockError = (error: string) =>
+      setStockSnapshot({ ...snapshot, products: new Map(), error });
+
+    const timer = setTimeout(() => {
+      controller.abort();
+      showStockError('Inventory Service phản hồi quá thời gian.');
+    }, STOCK_TIMEOUT_MS);
+
+    async function loadStocks() {
+      const skus = [...new Set(snapshot.cart.items.map((item) => item.sku.trim()).filter(Boolean))];
+      const batches: string[][] = [];
+      for (let i = 0; i < skus.length; i += STOCK_BATCH_SIZE) {
+        batches.push(skus.slice(i, i + STOCK_BATCH_SIZE));
+      }
+
+      try {
+        const responses = await Promise.all(
+          batches.map((batch) =>
+            customerInventoryService.getStockList(batch, controller.signal),
+          ),
+        );
+        if (controller.signal.aborted) return;
+
+        const products = new Map<string, ProductStock>();
+        for (const response of responses) {
+          if (!Array.isArray(response?.products)) {
+            throw new Error('Dữ liệu tồn kho không hợp lệ.');
+          }
+          for (const stock of response.products) {
+            if (
+              typeof stock?.sku !== 'string' ||
+              typeof stock.found !== 'boolean' ||
+              !Number.isInteger(stock.total_quantity) ||
+              stock.total_quantity < 0 ||
+              !Array.isArray(stock.inventories) ||
+              stock.inventories.some((inventory) =>
+                !Number.isInteger(inventory?.inventory_id) ||
+                !Number.isInteger(inventory.branch_id) ||
+                !Number.isInteger(inventory.quantity) ||
+                inventory.quantity < 0,
+              )
+            ) {
+              throw new Error('Dữ liệu tồn kho không hợp lệ.');
+            }
+            products.set(stock.sku, stock);
+          }
+        }
+        if (skus.some((sku) => !products.has(sku))) {
+          throw new Error('Danh sách tồn kho chưa đầy đủ.');
+        }
+        setStockSnapshot({ ...snapshot, products, error: '' });
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        controller.abort();
+        showStockError(
+          isAxiosError(err)
+            ? 'Không thể tải tồn kho từ Inventory Service.'
+            : 'Không thể xác nhận dữ liệu tồn kho.',
+        );
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    void loadStocks();
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [cart, stockAttempt]);
 
   const fetchCustomer = useCallback(async () => {
     const request = ++customerRequest.current;
@@ -797,6 +1004,11 @@ export default function CartPage() {
     action: 'increase' | 'decrease',
   ) => {
     if (cartEditDisabled || loadingCart.current || mutationLock.current) return;
+    if (action === 'increase') {
+      const item = items.find((entry) => entry.sku === sku);
+      const available = getAvailableStock(currentStock?.products.get(sku.trim()), stockBranchId);
+      if (item && available !== undefined && item.quantity >= available) return;
+    }
     mutationLock.current = true;
     try {
       setUpdatingSkus((previous) => new Set(previous).add(sku));
@@ -923,7 +1135,7 @@ export default function CartPage() {
     const branchId =
       deliveryInfo.type === 'PICKUP'
         ? Number(deliveryInfo.branch?.branch_id)
-        : 10; // Kho tổng
+        : CENTRAL_BRANCH_ID;
 
     const orderData = {
       fulfillmentType,
@@ -1000,6 +1212,9 @@ export default function CartPage() {
           color="#168b87"
           accessibilityLabel="Đang tải giỏ hàng"
         />
+        <Text className="mt-3 text-sm font-medium text-slate-600">
+          Đang tải giỏ hàng…
+        </Text>
       </View>
     );
   }
@@ -1025,16 +1240,41 @@ export default function CartPage() {
         }}
         className="flex-1 bg-slate-50"
       >
-        <Text className="text-center text-red-600" accessibilityRole="alert">
-          {error}
-        </Text>
-        <Pressable
-          onPress={() => retryCart.current()}
-          accessibilityRole="button"
-          className="mt-4 rounded-xl bg-[#168b87] px-6 py-3"
-        >
-          <Text className="font-bold text-white">Thử lại</Text>
-        </Pressable>
+        <View className="w-full max-w-lg items-center gap-3 rounded-2xl border border-slate-200 bg-white p-5">
+          <View className="rounded-2xl bg-teal-50 p-3">
+            <ShoppingBag size={30} strokeWidth={1.6} color="#16817c" />
+          </View>
+          <Text accessibilityRole="header" className="text-lg font-semibold text-slate-800">
+            Không thể tải giỏ hàng
+          </Text>
+          <View className="w-full gap-1 rounded-xl bg-amber-50 p-3">
+            <View className="flex-row items-center gap-2">
+              <AlertCircle size={17} color="#92400e" />
+              <Text className="flex-1 text-sm font-semibold text-amber-800">
+                Chi tiết lỗi · Cart Service
+              </Text>
+            </View>
+            <Text accessibilityRole="alert" className="text-sm text-slate-700">{error}</Text>
+          </View>
+          <View className="w-full flex-row flex-wrap gap-2">
+            <Pressable
+              onPress={() => retryCart.current()}
+              accessibilityRole="button"
+              className="min-h-11 flex-row items-center justify-center gap-2 rounded-xl bg-[#16817c] px-3"
+            >
+              <RefreshCw size={16} color="white" />
+              <Text className="text-sm font-semibold text-white">Thử tải lại</Text>
+            </Pressable>
+            <Pressable
+              onPress={() => router.replace('/customer/home')}
+              accessibilityRole="button"
+              className="min-h-11 flex-row items-center justify-center gap-2 rounded-xl border border-slate-200 px-3"
+            >
+              <ArrowLeft size={16} color="#475569" />
+              <Text className="text-sm font-semibold text-slate-700">Về trang chủ</Text>
+            </Pressable>
+          </View>
+        </View>
       </StoreScrollView>
     );
   }
@@ -1093,15 +1333,33 @@ export default function CartPage() {
             </Pressable>
           )}
         </View>
-        <Text
-          accessibilityRole="header"
-          className="text-2xl font-bold text-slate-900"
-        >
-          Giỏ hàng của bạn
-        </Text>
-        <Text className="mb-5 mt-1 text-sm text-slate-500">
-          {items.length} loại sản phẩm
-        </Text>
+        <View className="relative mb-5 overflow-hidden rounded-2xl border border-teal-100 bg-white p-4">
+          <LinearGradient
+            colors={['#ffffff', '#eef8f6']}
+            start={{ x: 0, y: 0.5 }}
+            end={{ x: 1, y: 0.5 }}
+            style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0 }}
+          />
+          <View className="flex-row items-center gap-3">
+            <View className="h-12 w-12 items-center justify-center rounded-2xl border border-teal-100 bg-white">
+              <ShoppingBag size={24} strokeWidth={1.75} color="#16817c" />
+            </View>
+            <View className="min-w-0 flex-1">
+              <Text
+                accessibilityRole="header"
+                className="text-2xl font-semibold text-slate-800"
+              >
+                Giỏ hàng của bạn
+              </Text>
+              <Text className="mt-1 text-sm text-slate-600">
+                Kiểm tra sản phẩm và thông tin trước khi đặt hàng.
+              </Text>
+            </View>
+          </View>
+          <Text className="mt-3 self-start rounded-full border border-teal-100 bg-white px-3 py-1.5 text-xs font-medium text-[#14746f]">
+            {items.length} loại sản phẩm
+          </Text>
+        </View>
 
         {!!cartSyncError && (
           <View className="mb-4">
@@ -1131,149 +1389,211 @@ export default function CartPage() {
           </View>
         ) : (
           <>
-            {items.map((item) => {
-              const pricing = itemPricing[item.sku];
-              const hasPromotion = Boolean(pricing?.promotion);
-              const isUpdating = updatingSkus.has(item.sku);
-              return (
-                <View
-                  key={item.sku}
-                  className="mb-3 rounded-2xl border border-slate-200 bg-white p-4"
-                >
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Xem ${item.productName}`}
-                    onPress={() =>
-                      router.push(
-                        `/customer/product-detail/${item.variantSlug}` as Href,
-                      )
-                    }
-                    className="flex-row items-start gap-3"
-                  >
-                    {(imageAttempts[item.sku] ?? 0) < 4 ? (
-                      <Image
-                        source={{
-                          uri: imageUrl(item.imageUrl, imageAttempts[item.sku]),
-                        }}
-                        accessibilityLabel={item.productName}
-                        resizeMode="contain"
-                        onError={() =>
-                          setImageAttempts((previous) => ({
-                            ...previous,
-                            [item.sku]: (previous[item.sku] ?? 0) + 1,
-                          }))
-                        }
-                        className="h-20 w-20 rounded-xl bg-slate-50"
-                      />
-                    ) : (
-                      <View className="h-20 w-20 items-center justify-center rounded-xl bg-slate-50 p-2">
-                        <Text className="text-center text-xs text-slate-400">
-                          Không có ảnh
-                        </Text>
-                      </View>
-                    )}
-                    <View className="min-w-0 flex-1">
-                      <Text className="text-sm font-bold text-slate-800">
-                        {item.productName}
-                      </Text>
-                      <Text className="mt-1 text-xs text-slate-500">
-                        SKU: {item.sku}
-                      </Text>
-                      <Text className="mt-2 text-sm font-semibold text-red-600">
-                        {formatPrice(pricing.discountedUnitPrice)} ₫
-                      </Text>
-                      {hasPromotion && (
-                        <>
-                          <Text className="text-xs text-slate-400 line-through">
-                            {formatPrice(pricing.originalUnitPrice)} ₫
-                          </Text>
-                          <Text className="mt-1 text-xs font-bold text-red-600">
-                            Khuyến mãi
-                          </Text>
-                          <Text className="mt-1 text-xs text-green-700">
-                            {pricing.promotion?.promotionName ||
-                              'Đã áp dụng khuyến mãi trực tiếp'}{' '}
-                            · Tiết kiệm {formatPrice(pricing.discount)} ₫
-                          </Text>
-                        </>
-                      )}
-                    </View>
-                  </Pressable>
-                  <View className="mt-4 flex-row flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-                    <View className="flex-row items-center rounded-xl border border-slate-200">
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`Giảm số lượng ${item.productName}`}
-                        disabled={cartEditDisabled || item.quantity <= 1}
-                        onPress={() =>
-                          handleUpdateQuantity(item.sku, 'decrease')
-                        }
-                        className={`h-11 w-11 items-center justify-center ${cartEditDisabled || item.quantity <= 1 ? 'opacity-30' : ''}`}
-                      >
-                        <Minus size={20} color="#475569" />
-                      </Pressable>
-                      <Text
-                        accessibilityLiveRegion="polite"
-                        className="min-w-7 text-center font-semibold"
-                      >
-                        {isUpdating ? '...' : item.quantity}
-                      </Text>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`Tăng số lượng ${item.productName}`}
-                        disabled={cartEditDisabled}
-                        onPress={() =>
-                          handleUpdateQuantity(item.sku, 'increase')
-                        }
-                        className={`h-11 w-11 items-center justify-center ${cartEditDisabled ? 'opacity-30' : ''}`}
-                      >
-                        <Plus size={20} color="#475569" />
-                      </Pressable>
-                    </View>
-                    <View className="ml-auto items-end">
-                      {hasPromotion && (
-                        <Text className="text-xs text-slate-400 line-through">
-                          {formatPrice(pricing.originalSubtotal)} ₫
-                        </Text>
-                      )}
-                      <Text className="text-sm font-bold text-red-600">
-                        {formatPrice(pricing.discountedSubtotal)} ₫
-                      </Text>
-                    </View>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Xóa ${item.productName}`}
-                      disabled={cartEditDisabled}
-                      onPress={() => setConfirmation({ kind: 'remove', sku: item.sku })}
-                      className="min-h-11 min-w-11 items-center justify-center"
-                    >
-                      <View className="flex-row items-center gap-2">
-                        <Trash2 size={16} color="#dc2626" />
-                        <Text
-                          style={{ flexShrink: 1 }}
-                          className="text-xs font-semibold text-red-500"
-                        >
-                          {deletingSku === item.sku ? '...' : 'Xóa'}
-                        </Text>
-                      </View>
-                    </Pressable>
-                  </View>
+            <View className="mb-4 rounded-2xl border border-slate-200 bg-white">
+              <View className="flex-row flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+                <View className="min-w-0 flex-1">
+                  <Text accessibilityRole="header" className="font-semibold text-slate-800">
+                    Sản phẩm trong giỏ
+                  </Text>
+                  <Text className="mt-1 text-xs text-slate-600">
+                    {items.reduce((sum, item) => sum + item.quantity, 0)} sản phẩm · {items.length} loại
+                  </Text>
                 </View>
-              );
-            })}
-            {promotionLoading && (
-              <Text className="mb-3 text-xs text-slate-500">
-                Đang kiểm tra khuyến mãi trực tiếp...
-              </Text>
-            )}
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={stockLoading || busy}
+                  onPress={() => setStockAttempt((previous) => previous + 1)}
+                  className={`min-h-11 flex-row items-center justify-center gap-1.5 rounded-lg border border-slate-200 px-2.5 ${stockLoading || busy ? 'opacity-60' : ''}`}
+                >
+                  {stockLoading ? (
+                    <ActivityIndicator size="small" color="#14746f" />
+                  ) : (
+                    <RefreshCw size={13} color="#14746f" />
+                  )}
+                  <Text className="text-xs font-semibold text-[#14746f]">
+                    {stockLoading ? 'Đang kiểm tra' : 'Cập nhật tồn kho'}
+                  </Text>
+                </Pressable>
+              </View>
+              {stockError && (
+                <View className="mx-3 mt-3 flex-row items-start gap-2 rounded-lg border border-amber-100 bg-amber-50 p-3">
+                  <AlertCircle size={15} color="#92400e" />
+                  <Text className="flex-1 text-xs text-amber-800" accessibilityLiveRegion="polite">
+                    {stockError}
+                  </Text>
+                </View>
+              )}
+              <View className="gap-3 p-3">
+                {items.map((item) => {
+                  const pricing = itemPricing[item.sku];
+                  const hasPromotion = Boolean(pricing?.promotion);
+                  const isUpdating = updatingSkus.has(item.sku);
+                  const stock = currentStock?.products.get(item.sku.trim());
+                  const available = getAvailableStock(stock, stockBranchId);
+                  const increaseDisabled = cartEditDisabled ||
+                    (available !== undefined && item.quantity >= available);
+                  return (
+                    <View
+                      key={item.sku}
+                      className="rounded-xl border border-slate-200 bg-white p-3"
+                    >
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Xem ${item.productName}`}
+                        onPress={() =>
+                          router.push(
+                            `/customer/product-detail/${item.variantSlug}` as Href,
+                          )
+                        }
+                        className="flex-row items-start gap-3"
+                      >
+                        {(imageAttempts[item.sku] ?? 0) < 4 ? (
+                          <Image
+                            source={{
+                              uri: imageUrl(item.imageUrl, imageAttempts[item.sku]),
+                            }}
+                            accessibilityLabel={item.productName}
+                            resizeMode="contain"
+                            onError={() =>
+                              setImageAttempts((previous) => ({
+                                ...previous,
+                                [item.sku]: (previous[item.sku] ?? 0) + 1,
+                              }))
+                            }
+                            className="h-20 w-20 rounded-xl border border-slate-100 bg-slate-50"
+                          />
+                        ) : (
+                          <View className="h-20 w-20 items-center justify-center rounded-xl bg-slate-50 p-2">
+                            <Text className="text-center text-xs text-slate-400">
+                              Không có ảnh
+                            </Text>
+                          </View>
+                        )}
+                        <View className="min-w-0 flex-1">
+                          <Text className="text-sm font-bold text-slate-800">
+                            {item.productName}
+                          </Text>
+                          <Text className="mt-1 text-xs text-slate-500">
+                            SKU: {item.sku}
+                          </Text>
+                          <View className="mt-1 flex-row flex-wrap items-center gap-1.5">
+                            <Text className="text-sm font-semibold text-red-600">
+                              {formatPrice(pricing.discountedUnitPrice)} ₫
+                            </Text>
+                            {hasPromotion && (
+                              <Text className="text-xs text-slate-500 line-through">
+                                {formatPrice(pricing.originalUnitPrice)} ₫
+                              </Text>
+                            )}
+                            {hasPromotion && (
+                              <Text className="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-600">
+                                Khuyến mãi
+                              </Text>
+                            )}
+                          </View>
+                          {hasPromotion && (
+                            <Text className="mt-1 text-xs text-green-700">
+                              {pricing.promotion?.promotionName ||
+                                'Đã áp dụng khuyến mãi trực tiếp'}{' '}
+                              · Tiết kiệm {formatPrice(pricing.discount)} ₫
+                            </Text>
+                          )}
+                        </View>
+                      </Pressable>
+                      <ProductStockDetails
+                        stock={stock}
+                        loading={stockLoading}
+                        branchId={stockBranchId}
+                        quantity={item.quantity}
+                        getBranchName={getStockBranchName}
+                      />
+                      <View className="mt-2 flex-row flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                        <View className="flex-row items-center rounded-lg border border-slate-200 bg-slate-50">
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Giảm số lượng ${item.productName}`}
+                            disabled={cartEditDisabled || item.quantity <= 1}
+                            onPress={() =>
+                              handleUpdateQuantity(item.sku, 'decrease')
+                            }
+                            className={`h-11 w-11 items-center justify-center ${cartEditDisabled || item.quantity <= 1 ? 'opacity-30' : ''}`}
+                          >
+                            <Minus size={16} color="#475569" />
+                          </Pressable>
+                          <View className="min-w-7 items-center" accessibilityLiveRegion="polite">
+                            {isUpdating ? (
+                              <ActivityIndicator size="small" color="#16817c" />
+                            ) : (
+                              <Text className="text-center font-semibold text-slate-800">
+                                {item.quantity}
+                              </Text>
+                            )}
+                          </View>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Tăng số lượng ${item.productName}`}
+                            disabled={increaseDisabled}
+                            onPress={() =>
+                              handleUpdateQuantity(item.sku, 'increase')
+                            }
+                            className={`h-11 w-11 items-center justify-center ${increaseDisabled ? 'opacity-30' : ''}`}
+                          >
+                            <Plus size={16} color="#475569" />
+                          </Pressable>
+                        </View>
+                        <View className="ml-auto items-end">
+                          <Text className="text-[11px] text-slate-500">Thành tiền</Text>
+                          {hasPromotion && (
+                            <Text className="text-xs text-slate-400 line-through">
+                              {formatPrice(pricing.originalSubtotal)} ₫
+                            </Text>
+                          )}
+                          <Text className="text-sm font-bold text-red-600">
+                            {formatPrice(pricing.discountedSubtotal)} ₫
+                          </Text>
+                        </View>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Xóa ${item.productName}`}
+                          disabled={cartEditDisabled}
+                          onPress={() => setConfirmation({ kind: 'remove', sku: item.sku })}
+                          className="min-h-11 min-w-11 items-center justify-center"
+                        >
+                          {deletingSku === item.sku ? (
+                            <ActivityIndicator size="small" color="#16817c" />
+                          ) : (
+                            <Trash2 size={18} strokeWidth={1.75} color="#475569" />
+                          )}
+                        </Pressable>
+                      </View>
+                      {available !== undefined && item.quantity > available && (
+                        <Text className="mt-2 text-xs text-amber-800">
+                          Số lượng trong giỏ vượt tồn kho hiện có.
+                        </Text>
+                      )}
+                    </View>
+                  );
+                })}
+              </View>
+              {promotionLoading && (
+                <View className="flex-row items-center gap-2 border-t border-slate-100 px-4 py-3">
+                  <ActivityIndicator size="small" color="#16817c" />
+                  <Text className="text-xs text-slate-500">
+                    Đang kiểm tra khuyến mãi trực tiếp…
+                  </Text>
+                </View>
+              )}
+            </View>
 
-            <View className="mt-3 rounded-2xl border border-slate-200 bg-white p-4">
-              <Text
-                accessibilityRole="header"
-                className="text-base font-bold text-slate-900"
-              >
-                Tóm tắt đơn hàng
-              </Text>
+            <View className="rounded-2xl border border-slate-200 bg-white p-4">
+              <View className="flex-row items-center gap-3">
+                <View className="h-10 w-10 items-center justify-center rounded-xl bg-[#edf8f5]">
+                  <Banknote size={21} strokeWidth={1.75} color="#16817c" />
+                </View>
+                <Text accessibilityRole="header" className="flex-1 text-lg font-semibold text-slate-800">
+                  Tóm tắt đơn hàng
+                </Text>
+              </View>
               <View className="mt-4 gap-3 border-b border-slate-100 pb-4">
                 <View className="flex-row justify-between gap-3">
                   <Text className="flex-1 text-sm text-slate-600">
@@ -1311,12 +1631,15 @@ export default function CartPage() {
                 }}
                 className="mt-4 rounded-xl border border-dashed border-[#168b87] bg-[#f0faf9] p-4"
               >
-                <Text className="text-sm font-semibold text-[#168b87]">
-                  {activeCoupon
-                    ? `Coupon #${activeCoupon.couponId}`
-                    : 'Áp dụng mã giảm giá'}{' '}
-                  ›
-                </Text>
+                <View className="flex-row items-center gap-2">
+                  <Ticket size={18} color="#16817c" />
+                  <Text className="flex-1 text-sm font-semibold text-[#16817c]">
+                    {activeCoupon
+                      ? `Coupon #${activeCoupon.couponId}`
+                      : 'Áp dụng mã giảm giá'}
+                  </Text>
+                  <Text className="text-sm text-[#16817c]">›</Text>
+                </View>
               </Pressable>
               {(promotionError || couponError) && (
                 <View className="mt-3">
@@ -1422,7 +1745,7 @@ export default function CartPage() {
                       onPress={() => setPaymentMethod(method.code)}
                       className={`mb-2 flex-row items-center gap-3 rounded-xl border p-3 ${selected ? 'border-[#168b87] bg-[#f0faf9]' : 'border-slate-200'}`}
                     >
-                      <Icon size={20} color="#168b87" />
+                      <Icon size={20} color={selected ? '#0f766e' : '#334155'} />
                       <View className="flex-1">
                         <Text className="text-xs font-bold text-slate-800">
                           {method.name}
@@ -1446,6 +1769,14 @@ export default function CartPage() {
                     message={customerError} onRetry={fetchCustomer} retrying={customerLoading} />
                 </View>
               )}
+              {(cartSyncError || customerError) && (
+                <View className="mt-3 flex-row items-start gap-2 rounded-lg bg-amber-50 p-3">
+                  <AlertTriangle size={16} color="#92400e" />
+                  <Text className="flex-1 text-xs leading-5 text-amber-800">
+                    Tạm dừng đặt hàng. Vui lòng thử lại các mục đang lỗi để xác nhận dữ liệu trước khi tiếp tục.
+                  </Text>
+                </View>
+              )}
               <Pressable
                 accessibilityRole="button"
                 disabled={checkoutDisabled}
@@ -1462,6 +1793,33 @@ export default function CartPage() {
           </>
         )}
       </StoreScrollView>
+
+      <Modal
+        visible={checkingOut}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {}}
+        statusBarTranslucent
+        navigationBarTranslucent
+      >
+        <View className="flex-1 items-center justify-center bg-slate-900/50 p-4">
+          <View
+            accessibilityViewIsModal
+            accessibilityLiveRegion="polite"
+            className="w-full max-w-sm items-center rounded-2xl bg-white p-6"
+          >
+            <View className="h-12 w-12 items-center justify-center rounded-full bg-teal-50">
+              <ActivityIndicator size="small" color="#16817c" />
+            </View>
+            <Text accessibilityRole="header" className="mt-4 text-lg font-semibold text-slate-800">
+              Đang xử lý đơn hàng
+            </Text>
+            <Text className="mt-2 text-center text-sm text-slate-600">
+              Vui lòng chờ trong lúc hệ thống xác nhận đơn hàng.
+            </Text>
+          </View>
+        </View>
+      </Modal>
 
       <Modal
         visible={confirmation !== null}

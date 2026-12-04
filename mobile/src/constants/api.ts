@@ -19,6 +19,7 @@ export const CUSTOMER_URLS = {
   product: `${API_HOST}/api/v1/customer-session/product-service`,
   order: `${API_HOST}/api/v1/customer-session/order-service`,
   cart: `${API_HOST}/api/v1/customer-session/cart-service`,
+  inventory: `${API_HOST}/api/v1/customer-session/inventory-service`,
   branch: `${API_HOST}/api/v1/customer-session/branch-service`,
   warranty: `${API_HOST}/api/v1/customer-session/warranty-service`,
   promotion: `${API_HOST}/api/v1/customer-session/promotion-service`,
