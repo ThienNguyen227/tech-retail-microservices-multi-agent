@@ -11,6 +11,10 @@ import { TransactionExpirationModule } from './payment/transaction_expiration/tr
 import { RabbitMQModule } from './rabbitmq/rabbitmq.module';
 import { GetTransactionStatusModule } from './payment/get_transaction_status/get_transaction_status.module';
 
+// ADMIN-SESSION
+import { PaymentListAdminModule } from './admin_session/payment_list/payment_list.module';
+import { PaymentMethodAdminModule } from './admin_session/payment_method/payment_method.module';
+
 @Module({
   imports: [
     // Cron Job
@@ -31,6 +35,10 @@ import { GetTransactionStatusModule } from './payment/get_transaction_status/get
     VnpayIpnModule,
     TransactionExpirationModule,
     GetTransactionStatusModule,
+
+    // ADMIN SESSION
+    PaymentListAdminModule,
+    PaymentMethodAdminModule,
   ],
 
   controllers: [],

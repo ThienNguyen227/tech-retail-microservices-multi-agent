@@ -42,11 +42,11 @@ const menuItems = [
         href: "/admin/create-employee",
         icon: UserPlus,
       },
-      {
-        title: "Tạo tài khoản khách hàng",
-        href: "/admin/manage-account/create-customer",
-        icon: UserRoundPlus,
-      },
+      // {
+      //   title: "Tạo tài khoản khách hàng",
+      //   href: "/admin/manage-account/create-customer",
+      //   icon: UserRoundPlus,
+      // },
     ],
   },
   {
@@ -112,6 +112,11 @@ const menuItems = [
     title: "Quản lý khuyến mãi",
     href: "/admin/manage-promotion",
     icon: Tags,
+  },
+  {
+    title: "Quản lý thanh toán",
+    href: "/admin/manage-payment",
+    icon: FileText,
   },
   {
     title: "Quản lý bảo hành",
