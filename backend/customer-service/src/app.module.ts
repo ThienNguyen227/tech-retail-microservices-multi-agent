@@ -12,6 +12,7 @@ import { SearchCustomerModule } from './ai_session/search_customer/search_custom
 
 // ADMIN SESSION
 import { CustomerListModule } from './admin_session/customer_list/customer_list.module';
+import { DashboardAdminModule } from './admin_session/dashboard/dashboard.module';
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { CustomerListModule } from './admin_session/customer_list/customer_list.
 
     // ADMIN SESION
     CustomerListModule,
+    DashboardAdminModule,
 
     // AI SESSION
     SearchCustomerModule,

@@ -25,6 +25,7 @@ import { CreateEmloyeeModule } from './admin_session/create_employee/create_empl
 import { UpdateUserModule } from './admin_session/update_user/update_user.module';
 import { EmployeeModule } from './admin_session/employee/employee.module';
 import { CheckPermissionModule } from './admin_session/check_permission/check_permission.module';
+import { DashboardAdminModule } from './admin_session/dashboard/dashboard.module';
 
 // AI SESSION
 import { SearchUserModule } from './ai_session/search_user/search_user.module';
@@ -52,6 +53,7 @@ import { SearchUserModule } from './ai_session/search_user/search_user.module';
     RefreshAccessTokenModule,
     ForgotPasswordAdminModule,
     CheckPermissionModule,
+    DashboardAdminModule,
 
 
     /// 2. USER
