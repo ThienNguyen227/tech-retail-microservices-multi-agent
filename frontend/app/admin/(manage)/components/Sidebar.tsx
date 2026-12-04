@@ -116,7 +116,7 @@ const menuItems = [
   {
     title: "Quản lý bảo hành",
     href: "/admin/manage-warranty",
-    icon: FileText,
+    icon: ShieldCheck,
   },
 ];
 
