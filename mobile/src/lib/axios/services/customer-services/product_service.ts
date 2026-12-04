@@ -99,4 +99,14 @@ export const customerProductService = {
 
     return response.data;
   },
+
+  // 7. (GET) LATEST PRODUCTS BY CATEGORY
+  async getLatestProducts(category: string, signal?: AbortSignal) {
+    const response = await customerAxios.get(
+      `${CUSTOMER_URLS.product}/latest-products`,
+      { params: { category }, signal },
+    );
+
+    return response.data;
+  },
 };
