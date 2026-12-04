@@ -63,4 +63,14 @@ export class ProductController
   async compareTablets(@Body() body: { ids: string[] }) {
     return this.productService.compareTablets(body.ids);
   }
+
+  // 7. GET -> latest product
+  @Get('latest-products')
+  async getLatestProductsByCategorySlug(
+    @Query('category') categorySlug: string,
+  ) {
+    return this.productService.getLatestProductsByCategorySlug(
+      categorySlug,
+    );
+  }
 }
