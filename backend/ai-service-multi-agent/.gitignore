@@ -1,0 +1,50 @@
+# ==================== ENVIRONMENT VARIABLES ====================
+
+.env
+.env.*
+!.env.example
+
+# ==================== PYTHON CACHE ====================
+
+__pycache__/
+*.py[cod]
+*$py.class
+
+# ==================== VIRTUAL ENVIRONMENT ====================
+
+.venv/
+venv/
+env/
+ENV/
+
+# ==================== IDE ====================
+
+.vscode/
+.idea/
+
+# ==================== LOGS ====================
+
+*.log
+logs/
+
+# ==================== TESTING ====================
+
+.pytest_cache/
+.coverage
+htmlcov/
+
+# ==================== BUILD ====================
+
+build/
+dist/
+*.egg-info/
+
+# ==================== SYSTEM FILES ====================
+
+.DS_Store
+Thumbs.db
+
+# ==================== TEMPORARY FILES ====================
+
+*.tmp
+*.bak
