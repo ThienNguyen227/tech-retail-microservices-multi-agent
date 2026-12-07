@@ -311,11 +311,25 @@ async def chat(
             )
 
             # Nội dung hiển thị trong lịch sử chat.
-            message = "\n".join(
-                f"{pending[interrupt_id].value['action']}: "
-                f"{'Xác nhận' if approved else 'Hủy'}"
-                for interrupt_id, approved in decisions.items()
-            )
+            action_labels = {
+                "update_account_information": "cập nhật thông tin tài khoản",
+                "update_customer_information": "cập nhật thông tin khách hàng",
+                "create_customer_address": "thêm địa chỉ",
+                "update_customer_address": "chỉnh sửa địa chỉ",
+                "delete_customer_address": "xóa địa chỉ",
+                "set_default_customer_address": "thiết lập địa chỉ mặc định",
+            }
+
+            lines = []
+
+            for interrupt_id, approved in decisions.items():
+                action = pending[interrupt_id].value["action"]
+                label = action_labels.get(action, "thao tác")
+                decision = "Xác nhận" if approved else "Hủy"
+
+                lines.append(f"{decision} {label}")
+
+            message = "\n".join(lines)
 
         # 7. Invoke Graph - Tin nhắn mới
         else:
@@ -347,17 +361,52 @@ async def chat(
 
             approvals = serialize_approvals(interrupts)
 
-            # Lưu cả giá trị cần xác nhận vào lịch sử hiển thị.
+            labels = {
+                # USER AGENT
+                "user_name": "Tên tài khoản mới",
+                "user_phone": "Số điện thoại mới",
+
+                # CUSTOMER INFORMATION
+                "customer_full_name": "Họ và tên",
+                "customer_date_of_birth": "Ngày sinh",
+                "customer_gender": "Giới tính",
+
+                # CUSTOMER ADDRESS
+                "address_id": "Mã địa chỉ",
+                "current_address": "Địa chỉ hiện tại",
+                "customer_address_line": "Địa chỉ chi tiết",
+                "customer_address_ward": "Phường/xã",
+                "customer_address_province": "Tỉnh/thành phố",
+                "customer_address_default": "Địa chỉ mặc định",
+            }
+
             lines = []
 
             for approval in approvals:
                 lines.append(approval["message"])
 
                 for key, value in approval["data"].items():
-                    label = {
-                        "user_name": "Tên tài khoản mới",
-                        "user_phone": "Số điện thoại mới",
-                    }.get(key, key)
+                    label = labels.get(key, key)
+
+                    # FORMAT CURRENT ADDRESS
+                    if key == "current_address" and isinstance(value, dict):
+                        value = ", ".join(filter(None, [
+                            value.get("customer_address_line"),
+                            value.get("customer_address_ward"),
+                            value.get("customer_address_province"),
+                        ]))
+
+                    # FORMAT GENDER
+                    elif key == "customer_gender":
+                        value = {
+                            "MALE": "Nam",
+                            "FEMALE": "Nữ",
+                            "OTHER": "Khác",
+                        }.get(value, value)
+
+                    # FORMAT BOOLEAN
+                    elif isinstance(value, bool):
+                        value = "Có" if value else "Không"
 
                     lines.append(f"- {label}: {value}")
 

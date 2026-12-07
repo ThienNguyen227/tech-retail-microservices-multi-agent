@@ -11,6 +11,7 @@ from langgraph.checkpoint.mongodb import MongoDBSaver
 from .multi_agent_database import mongo_client
 from .supervisor_prompt import SUPERVISOR_PROMPT, AGENT_DESCRIPTIONS
 from .user_agent.user_graph import user_agent
+from .customer_agent.customer_graph import customer_agent
 
 load_dotenv()
 
@@ -72,7 +73,7 @@ supervisor_llm = llm.with_structured_output(
 # 4. Đăng ký các Agent
 AGENT_GRAPHS = {
     "user_agent": user_agent,
-    # "customer_agent": customer_agent,
+    "customer_agent": customer_agent,
     # "product_agent": product_agent,
     # "cart_agent": cart_agent,
     # "branch_agent": branch_agent,

@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import axios from "axios";
 import {
   Bot, X, Send, MessageCircle, Minus, Plus, MessageSquare,
   Trash2, PanelLeftClose, PanelLeftOpen, LoaderCircle,
   MoreHorizontal, Pencil, AlertTriangle, Sparkles, RefreshCw,
-  ArrowUpRight, LogIn, ShieldCheck, Check,
+  ArrowUpRight, LogIn, ShieldCheck, Check, Mic, MicOff,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -87,6 +87,68 @@ const NEW_TITLE = "Cuộc trò chuyện mới";
 const iconButton = "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-40";
 const primaryButton = "inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-40";
 
+// ==================== HITL DISPLAY ====================
+
+const approvalActionLabels: Record<string, string> = {
+  update_account_information: "cập nhật thông tin tài khoản",
+  update_customer_information: "cập nhật thông tin khách hàng",
+  create_customer_address: "thêm địa chỉ",
+  update_customer_address: "chỉnh sửa địa chỉ",
+  delete_customer_address: "xóa địa chỉ",
+  set_default_customer_address: "thiết lập địa chỉ mặc định",
+};
+
+const approvalFieldLabels: Record<string, string> = {
+  user_name: "Tên tài khoản mới",
+  user_phone: "Số điện thoại mới",
+  customer_full_name: "Họ và tên",
+  customer_date_of_birth: "Ngày sinh",
+  customer_gender: "Giới tính",
+  address_id: "Mã địa chỉ",
+  customer_address_id: "Mã địa chỉ",
+  current_address: "Địa chỉ hiện tại",
+  customer_address_line: "Địa chỉ chi tiết",
+  customer_address_ward: "Phường/xã",
+  customer_address_province: "Tỉnh/thành phố",
+  customer_address_default: "Địa chỉ mặc định",
+};
+
+function formatApprovalValue(key: string, value: unknown): string {
+  if (value === null || value === undefined) return "Chưa có thông tin";
+
+  if (key === "customer_gender" && typeof value === "string") {
+    const genders: Record<string, string> = { MALE: "Nam", FEMALE: "Nữ", OTHER: "Khác" };
+    return genders[value] ?? value;
+  }
+
+  if (key === "customer_date_of_birth" && typeof value === "string") {
+    const date = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (date) return `${date[3]}/${date[2]}/${date[1]}`;
+  }
+
+  if (typeof value === "boolean") return value ? "Có" : "Không";
+
+  if (key === "current_address" && typeof value === "object" && !Array.isArray(value)) {
+    const address = value as Record<string, unknown>;
+    const parts = [address.customer_address_line, address.customer_address_ward, address.customer_address_province]
+      .filter((part): part is string => typeof part === "string" && part.trim().length > 0);
+    if (parts.length) {
+      const defaultStatus = typeof address.customer_address_default === "boolean"
+        ? `\nĐịa chỉ mặc định: ${address.customer_address_default ? "Có" : "Không"}` : "";
+      return parts.join(", ") + defaultStatus;
+    }
+  }
+
+  if (Array.isArray(value)) return value.map((item) => formatApprovalValue(key, item)).join("\n") || "Không có";
+  if (typeof value === "object") {
+    return Object.entries(value).map(([field, item]) =>
+      `${approvalFieldLabels[field] ?? field}: ${formatApprovalValue(field, item)}`
+    ).join("\n") || "Không có thông tin";
+  }
+
+  return String(value);
+}
+
 function errorMessage(error: unknown, fallback: string): string {
   if (axios.isAxiosError(error)) {
     const status = error.response?.status;
@@ -116,6 +178,46 @@ function timeLabel(value: string) {
 // Backend xác thực và lấy user_id từ JWT; không gửi userId vào các API.
 function readSessionUser() {
   return typeof window === "undefined" ? "" : (sessionStorage.getItem("userId") ?? "").trim();
+}
+
+// ==================== WEB SPEECH API ====================
+
+// Khai báo kiểu cục bộ vì SpeechRecognition chưa có trong mọi phiên bản lib.dom.
+type BrowserSpeechResult = { readonly isFinal: boolean; readonly 0: { transcript: string } };
+type BrowserRecognition = {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((event: { resultIndex: number; results: ArrayLike<BrowserSpeechResult> }) => void) | null;
+  onerror: ((event: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+};
+
+type SpeechWindow = Window & {
+  SpeechRecognition?: new () => BrowserRecognition;
+  webkitSpeechRecognition?: new () => BrowserRecognition;
+};
+
+function getRecognitionConstructor() {
+  if (typeof window === "undefined") return undefined;
+  const browser = window as SpeechWindow;
+  return browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
+}
+
+function speechError(code: string) {
+  switch (code) {
+    case "not-allowed":
+    case "service-not-allowed": return "Không được cấp quyền microphone hoặc dịch vụ nhận diện không khả dụng.";
+    case "audio-capture": return "Không tìm thấy microphone. Vui lòng kiểm tra thiết bị.";
+    case "no-speech": return "Chưa nhận diện được giọng nói. Vui lòng thử lại.";
+    case "network": return "Không thể kết nối dịch vụ nhận diện giọng nói.";
+    case "language-not-supported": return "Trình duyệt chưa hỗ trợ nhận diện tiếng Việt.";
+    default: return "Không thể nhận diện giọng nói. Vui lòng thử lại.";
+  }
 }
 
 // ==================== FLOATING CHATBOT ====================
@@ -151,7 +253,7 @@ export default function AIChatbotMultiAgent() {
     <div className="fixed bottom-4 right-4 z-50 flex flex-col items-end gap-3 sm:bottom-6 sm:right-6">
       {hasOpened && (
         <div hidden={!isOpen}>
-          <ChatPanel key={sessionUser || "guest"} id={panelId} sessionUser={sessionUser} onClose={() => setIsOpen(false)} />
+          <ChatPanel key={sessionUser || "guest"} id={panelId} sessionUser={sessionUser} isOpen={isOpen} onClose={() => setIsOpen(false)} />
         </div>
       )}
       <button type="button" onClick={toggleChat} aria-label={isOpen ? "Đóng Multi-Agent" : "Mở Multi-Agent"} aria-expanded={isOpen} aria-controls={isOpen ? panelId : undefined}
@@ -165,12 +267,18 @@ export default function AIChatbotMultiAgent() {
 
 // ==================== CHAT PANEL ====================
 
-function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: string; onClose: () => void }) {
+function ChatPanel({ id, sessionUser, isOpen, onClose }: { id: string; sessionUser: string; isOpen: boolean; onClose: () => void }) {
   const [sidebarOpen, setSidebarOpen] = useState(() => typeof window !== "undefined" && window.innerWidth >= 640);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [input, setInput] = useState("");
+  const [recognitionSupported, setRecognitionSupported] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [stoppingMic, setStoppingMic] = useState(false);
+  const [interimTranscript, setInterimTranscript] = useState("");
+  const [voiceError, setVoiceError] = useState("");
+  const recognitionRef = useRef<BrowserRecognition | null>(null);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [approvalStatus, setApprovalStatus] = useState<ApprovalStatus | null>(null);
   const [decisions, setDecisions] = useState<Record<string, boolean>>({});
@@ -209,6 +317,104 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
+
+  // VOICE - SPEECH TO TEXT
+  useEffect(() => {
+    setRecognitionSupported(Boolean(getRecognitionConstructor()));
+  }, []);
+
+  const cancelRecognition = useCallback(() => {
+    const recognition = recognitionRef.current;
+    recognitionRef.current = null;
+    if (recognition) {
+      recognition.onresult = null;
+      recognition.onerror = null;
+      recognition.onend = null;
+      try { recognition.abort(); } catch { /* Đã kết thúc */ }
+    }
+    setListening(false);
+    setStoppingMic(false);
+    setInterimTranscript("");
+  }, []);
+
+  // Dừng nhận diện giọng nói khi đổi hội thoại, đóng chat hoặc mất quyền thao tác.
+  useEffect(() => {
+    cancelRecognition();
+    setVoiceError("");
+  }, [activeId, isOpen, loggedIn, cancelRecognition]);
+
+  useEffect(() => {
+    if (!canSend) cancelRecognition();
+  }, [canSend, cancelRecognition]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden) cancelRecognition();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      const recognition = recognitionRef.current;
+      recognitionRef.current = null;
+      if (recognition) {
+        recognition.onresult = null; recognition.onerror = null; recognition.onend = null;
+        try { recognition.abort(); } catch { /* Đã kết thúc */ }
+      }
+    };
+  }, [cancelRecognition]);
+
+  function toggleMicrophone() {
+    if (recognitionRef.current) {
+      if (stoppingMic) return;
+      setStoppingMic(true);
+      try { recognitionRef.current.stop(); }
+      catch { cancelRecognition(); }
+      return;
+    }
+    if (!isOpen || !canSend || lock.current || readSessionUser() !== sessionUser) return;
+    setVoiceError("");
+    const Recognition = getRecognitionConstructor();
+    if (!Recognition) { setVoiceError("Trình duyệt không hỗ trợ nhập giọng nói. Bạn vẫn có thể nhập văn bản."); return; }
+    if (!window.isSecureContext) { setVoiceError("Microphone cần HTTPS hoặc localhost."); return; }
+    try {
+      const recognition = new Recognition();
+      recognition.lang = "vi-VN";
+      recognition.continuous = false;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+      recognitionRef.current = recognition;
+      setListening(true);
+      setStoppingMic(false);
+      setInterimTranscript("");
+      recognition.onresult = (event) => {
+        if (recognitionRef.current !== recognition || readSessionUser() !== sessionUser) return;
+        let finalText = "";
+        let interimText = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const result = event.results[i];
+          if (result.isFinal) finalText += ` ${result[0].transcript}`;
+          else interimText += ` ${result[0].transcript}`;
+        }
+        if (finalText.trim()) setInput((previous) => [previous.trimEnd(), finalText.trim()].filter(Boolean).join(" "));
+        setInterimTranscript(interimText.trim());
+      };
+      recognition.onerror = (event) => {
+        if (recognitionRef.current !== recognition) return;
+        if (event.error !== "aborted") setVoiceError(speechError(event.error));
+        cancelRecognition();
+      };
+      recognition.onend = () => {
+        if (recognitionRef.current !== recognition) return;
+        recognitionRef.current = null;
+        setListening(false); setStoppingMic(false); setInterimTranscript("");
+        inputRef.current?.focus();
+      };
+      recognition.start();
+    } catch {
+      cancelRecognition();
+      setVoiceError("Không thể bật microphone. Vui lòng kiểm tra quyền truy cập.");
+    }
+  }
 
   // 1. GET - LIST CONVERSATIONS
   useEffect(() => {
@@ -297,6 +503,7 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
   function stillCurrent() { return mounted.current && readSessionUser() === sessionUser; }
   function begin(kind: Operation) {
     if (!loggedIn || lock.current || readSessionUser() !== sessionUser) return false;
+    cancelRecognition();
     lock.current = true; setOperation(kind); setMenuId(null); return true;
   }
   function finish() { lock.current = false; if (mounted.current) setOperation(null); }
@@ -307,6 +514,7 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
   }
   function selectConversation(conversationId: string) {
     if (lock.current || dialog || loadingList || activeId === conversationId) return;
+    cancelRecognition();
     setActiveId(conversationId); setInput(""); setMessageError(""); setMenuId(null);
     setLoadedId(null); setApprovals([]); setApprovalStatus(null); setDecisions({});
     if (window.innerWidth < 640) setSidebarOpen(false);
@@ -343,7 +551,8 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
   // 4. POST - CHAT WITH MULTI AGENT
   async function sendMessage() {
     const content = input.trim();
-    if (!content || !canSend || !begin("send")) return;
+    if (!content || !canSend || recognitionRef.current || !begin("send")) return;
+    setVoiceError("");
     const conversationId = activeId;
     setInput(""); setPendingMessage(content); setMessageError("");
     try {
@@ -393,9 +602,11 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
     if (!begin("resume")) return;
 
     const conversationId = activeId;
-    const content = approvals.map((item) =>
-      `${item.action}: ${selected[item.interrupt_id] ? "Xác nhận" : "Hủy"}`
-    ).join("\n");
+    const content = approvals.map((item) => {
+      const label = approvalActionLabels[item.action] ?? "thao tác";
+      const decision = selected[item.interrupt_id] ? "Xác nhận" : "Hủy";
+      return `${decision} ${label}`;
+    }).join("\n");
     setPendingMessage(content); setMessageError("");
 
     try {
@@ -525,17 +736,22 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
                 {pendingMessage && <MessageBubble message={{ id: "pending", role: "user", content: pendingMessage, created_at: "" }} />}
                 {(operation === "send" || operation === "resume") && pendingMessage && <div className="flex items-start gap-2.5"><div className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-teal-100 text-teal-700"><Bot size={18} /></div><div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-slate-100 bg-white px-4 py-3 text-sm text-slate-500 shadow-sm"><LoaderCircle size={16} className="animate-spin text-teal-700" /> AI đang xử lý...</div></div>}
                 {activeId && loadedId === activeId && approvals.length > 0 && (
-                  <div className="ml-10 space-y-3 rounded-2xl border border-teal-200 bg-white p-4 shadow-sm">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-teal-800"><ShieldCheck size={19} /> Xác nhận thao tác</div>
-                    <p className="text-xs leading-5 text-slate-500">Kiểm tra thông tin trước khi quyết định. AI đang chờ phản hồi của bạn.</p>
+                  <div className="ml-0 space-y-3 rounded-2xl border border-teal-200 bg-white p-4 shadow-sm sm:ml-10">
+                    <div className="flex items-center gap-2.5">
+                      <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-teal-50 text-teal-700"><ShieldCheck size={20} /></div>
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-semibold text-slate-900">Xác nhận thao tác</h3>
+                        <p className="mt-0.5 text-xs text-slate-500">Vui lòng kiểm tra thông tin trước khi xác nhận.</p>
+                      </div>
+                    </div>
                     {approvals.map((approval) => (
-                      <div key={approval.interrupt_id} className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
-                        <p className="break-words text-sm font-medium">{approval.message}</p>
-                        <dl className="space-y-2">
+                      <div key={approval.interrupt_id} className="space-y-3 rounded-xl border border-slate-200 p-3 sm:p-4">
+                        <p className="break-words text-sm font-semibold text-slate-800">{approval.message}</p>
+                        <dl className="divide-y divide-slate-200/70 rounded-xl bg-slate-50 px-3">
                           {Object.entries(approval.data).map(([key, value]) => (
-                            <div key={key} className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 text-xs">
-                              <dt className="text-slate-500">{key === "user_name" ? "Tên tài khoản mới" : key === "user_phone" ? "Số điện thoại mới" : key}</dt>
-                              <dd className="min-w-0 whitespace-pre-wrap break-all font-semibold text-slate-800">{typeof value === "string" ? value : JSON.stringify(value)}</dd>
+                            <div key={key} className="grid gap-1 py-2.5 text-xs sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:gap-4">
+                              <dt className="font-medium text-slate-500">{approvalFieldLabels[key] ?? key}</dt>
+                              <dd className="min-w-0 whitespace-pre-wrap break-words font-semibold leading-5 text-slate-800 [overflow-wrap:anywhere]">{formatApprovalValue(key, value)}</dd>
                             </div>
                           ))}
                         </dl>
@@ -566,11 +782,27 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
         <form onSubmit={(event) => { event.preventDefault(); void sendMessage(); }} className="shrink-0 border-t border-slate-100 bg-white p-3 sm:px-5 sm:pb-4">
           {messageError && <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl bg-red-50 px-3 py-2.5 text-xs leading-5 text-red-700"><AlertTriangle size={15} className="mt-0.5 shrink-0" /><div className="min-w-0 flex-1 break-words">{messageError}{activeId && <button type="button" disabled={busy} onClick={() => setHistoryVersion((v) => v + 1)} className="ml-2 font-semibold underline underline-offset-2 disabled:opacity-40">Kiểm tra lịch sử</button>}</div></div>}
           {listError && !sidebarOpen && <p role="alert" className="mb-2 rounded-xl bg-red-50 px-3 py-2 text-xs text-red-700">{listError} <button type="button" disabled={busy || loadingList} onClick={() => setListVersion((v) => v + 1)} className="font-semibold underline">Tải lại</button></p>}
+          {voiceError && <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
+            <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+            <span className="flex-1">{voiceError}</span>
+            <button type="button" onClick={() => setVoiceError("")} aria-label="Đóng thông báo giọng nói"><X size={15} /></button>
+          </div>}
+          {listening && <div role="status" className="mb-2 flex items-center gap-2 rounded-xl bg-teal-50 px-3 py-2 text-xs text-teal-800">
+            <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-red-500" />
+            <span className="min-w-0 break-words">{stoppingMic ? "Đang hoàn tất nhận diện..." : interimTranscript || "Đang nghe... Hãy nói bằng tiếng Việt."}</span>
+          </div>}
           <div className="flex items-end gap-2 rounded-2xl border border-slate-200 bg-slate-50 p-2 transition focus-within:border-teal-400 focus-within:ring-2 focus-within:ring-teal-100">
             <textarea ref={inputRef} aria-label="Nội dung tin nhắn" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={handleKeyDown} placeholder={!loggedIn ? "Đăng nhập để trò chuyện..." : approvalStatus === "WAITING_CONFIRMATION" ? "Vui lòng xác nhận hoặc hủy thao tác..." : approvalStatus === "INCOMPLETE" ? "Lượt xử lý trước chưa hoàn tất..." : "Nhập câu hỏi của bạn..."} disabled={!canSend} rows={2} className="max-h-32 min-h-11 min-w-0 flex-1 resize-y bg-transparent px-2 py-2 text-sm leading-5 outline-none placeholder:text-slate-400 disabled:cursor-not-allowed" />
-            <button type="submit" aria-label="Gửi tin nhắn" disabled={!canSend || !input.trim()} className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-teal-700 text-white transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-40">{operation === "send" ? <LoaderCircle size={19} className="animate-spin" /> : <Send size={18} />}</button>
+            <button type="button" onClick={toggleMicrophone} disabled={!canSend || !recognitionSupported || stoppingMic}
+              aria-label={listening ? "Dừng nhận diện giọng nói" : "Nhập bằng giọng nói"} aria-pressed={listening}
+              title={!recognitionSupported ? "Trình duyệt không hỗ trợ nhập giọng nói" : listening ? "Dừng ghi âm" : "Nhập bằng giọng nói (tiếng Việt)"}
+              className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl transition disabled:cursor-not-allowed disabled:opacity-40 ${listening ? "bg-red-100 text-red-600 ring-1 ring-red-200 hover:bg-red-200" : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-teal-50 hover:text-teal-700"}`}>
+              {stoppingMic ? <LoaderCircle size={18} className="animate-spin" /> : listening ? <MicOff size={19} /> : <Mic size={19} />}
+            </button>
+            <button type="submit" aria-label="Gửi tin nhắn" disabled={!canSend || listening || !input.trim()} className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-teal-700 text-white transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-40">{operation === "send" ? <LoaderCircle size={19} className="animate-spin" /> : <Send size={18} />}</button>
           </div>
           <p className="mt-2 text-center text-[10px] leading-4 text-slate-400">Enter để gửi · Shift + Enter để xuống dòng · AI có thể đưa ra thông tin chưa chính xác.</p>
+          {recognitionSupported && <p className="mt-1 text-center text-[10px] leading-4 text-slate-400">Microphone nhập văn bản, không tự gửi. Dịch vụ giọng nói có thể xử lý âm thanh qua máy chủ bên ngoài.</p>}
         </form>
       </div>
       {/* RENAME / DELETE DIALOG */}
