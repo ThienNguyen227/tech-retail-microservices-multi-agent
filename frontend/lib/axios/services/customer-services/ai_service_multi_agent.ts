@@ -19,9 +19,54 @@ export interface MultiAgentChatRequest {
 
 // ==================== RESPONSE ====================
 
+export interface Approval {
+  interrupt_id: string;
+  action: string;
+  message: string;
+  data: Record<string, unknown>;
+}
+
+export type ApprovalStatus = "IDLE" | "WAITING_CONFIRMATION" | "INCOMPLETE";
+
 export interface MultiAgentChatResponse {
   conversation_id: string;
+  status: "COMPLETED" | "WAITING_CONFIRMATION";
   message: string;
+  approvals: Approval[];
+}
+
+export interface GetPendingApprovalsResponse {
+  conversation_id: string;
+  status: ApprovalStatus;
+  approvals: Approval[];
+}
+
+function validateApprovals(approvals: Approval[], waiting: boolean) {
+  if (!Array.isArray(approvals) || waiting !== (approvals.length > 0)) {
+    throw new Error("Trạng thái xác nhận không hợp lệ.");
+  }
+  const ids = new Set<string>();
+  for (const item of approvals) {
+    if (!item || typeof item.interrupt_id !== "string" || !item.interrupt_id.trim()
+      || ids.has(item.interrupt_id) || typeof item.action !== "string"
+      || typeof item.message !== "string" || !item.data
+      || typeof item.data !== "object" || Array.isArray(item.data)
+      || !Object.keys(item.data).length) {
+      throw new Error("Dữ liệu xác nhận không hợp lệ.");
+    }
+    ids.add(item.interrupt_id);
+  }
+}
+
+function validateChat(data: MultiAgentChatResponse, expectedId?: string | null) {
+  if (!data || typeof data.conversation_id !== "string" || !data.conversation_id.trim()
+    || (expectedId && data.conversation_id !== expectedId)
+    || typeof data.message !== "string" || !data.message.trim()
+    || !["COMPLETED", "WAITING_CONFIRMATION"].includes(data.status)) {
+    throw new Error("Multi-Agent trả về dữ liệu không hợp lệ.");
+  }
+  validateApprovals(data.approvals, data.status === "WAITING_CONFIRMATION");
+  return data;
 }
 
 export interface Conversation {
@@ -94,9 +139,35 @@ export const aiServiceMultiAgent = {
         },
       );
 
-    return response.data;
+    return validateChat(response.data, data.conversationId?.trim());
   },
 
+  // HITL: tiếp tục đúng interrupt, không gửi message mới.
+  async resume(conversationId: string, decisions: Record<string, boolean>): Promise<MultiAgentChatResponse> {
+    const id = conversationId.trim();
+    if (!id || !Object.keys(decisions).length || Object.entries(decisions).some(([key, value]) => !key.trim() || typeof value !== "boolean")) {
+      throw new Error("Quyết định xác nhận không hợp lệ.");
+    }
+    const response = await customerAxios.post<MultiAgentChatResponse>(
+      `${AI_SERVICE_MULTI_AGENT_URL}/chat`,
+      { conversation_id: id, decisions },
+    );
+    return validateChat(response.data, id);
+  },
+
+  // HITL: khôi phục yêu cầu đang chờ khi mở lại hội thoại.
+  async getPendingApprovals(conversationId: string): Promise<GetPendingApprovalsResponse> {
+    const id = conversationId.trim();
+    if (!id) throw new Error("Không tìm thấy Conversation ID.");
+    const { data } = await customerAxios.get<GetPendingApprovalsResponse>(
+      `${AI_SERVICE_MULTI_AGENT_URL}/conversations/${encodeURIComponent(id)}/approvals`,
+    );
+    if (!data || data.conversation_id !== id || !["IDLE", "WAITING_CONFIRMATION", "INCOMPLETE"].includes(data.status)) {
+      throw new Error("Trạng thái cuộc trò chuyện không hợp lệ.");
+    }
+    validateApprovals(data.approvals, data.status === "WAITING_CONFIRMATION");
+    return data;
+  },
 
   // 2. (GET) LIST CONVERSATIONS
   async getConversations(): Promise<GetConversationsResponse> {
