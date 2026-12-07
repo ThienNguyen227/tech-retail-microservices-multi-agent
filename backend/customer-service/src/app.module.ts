@@ -14,6 +14,10 @@ import { SearchCustomerModule } from './ai_session/search_customer/search_custom
 import { CustomerListModule } from './admin_session/customer_list/customer_list.module';
 import { DashboardAdminModule } from './admin_session/dashboard/dashboard.module';
 
+// MULTI-AGENT SESSION
+import { CustomerInformationMultiAgent } from './customer-session/multi_agent/customer_information/customer_information.module';
+import { CustomerAddressMultiAgent } from './customer-session/multi_agent/customer_address/customer_address.module';
+
 @Module({
   imports: [
     //
@@ -31,6 +35,10 @@ import { DashboardAdminModule } from './admin_session/dashboard/dashboard.module
     CustomerInformationModule,
     CustomerAddressModule,
     CreateCustomerModule,
+
+    // MULTI-AGENT SESSION
+    CustomerInformationMultiAgent,
+    CustomerAddressMultiAgent,
   ],
 })
 export class AppModule {}
