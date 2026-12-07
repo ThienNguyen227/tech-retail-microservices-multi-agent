@@ -30,6 +30,9 @@ import { DashboardAdminModule } from './admin_session/dashboard/dashboard.module
 // AI SESSION
 import { SearchUserModule } from './ai_session/search_user/search_user.module';
 
+// MULTI-AGENT SESSION
+import { MultiAgentModule } from './customer_session/multi_agent/multi_agent.module';
+
 @Module({
   imports: [
     ScheduleModule.forRoot(),
@@ -70,6 +73,9 @@ import { SearchUserModule } from './ai_session/search_user/search_user.module';
 
     // AI SESSION
     SearchUserModule,
+
+    // MULTI-AGENT SESSION
+    MultiAgentModule,
   ],
 })
 export class AppModule {}

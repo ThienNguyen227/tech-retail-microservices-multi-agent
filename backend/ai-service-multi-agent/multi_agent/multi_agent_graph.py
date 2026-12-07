@@ -1,52 +1,24 @@
 import os
-
-from typing import TypedDict
+from typing import TypedDict, Literal
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
-
 from langchain_ollama import ChatOllama
-
-from langchain_core.messages import (
-    SystemMessage,
-    AIMessage,
-)
-
-from langgraph.graph import (
-    StateGraph,
-    MessagesState,
-    START,
-    END,
-)
-
+from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
+from langgraph.graph import StateGraph, MessagesState, START, END
 from langgraph.checkpoint.mongodb import MongoDBSaver
 
 from .multi_agent_database import mongo_client
-
-from .supervisor_prompt import (
-    SUPERVISOR_PROMPT,
-    AGENT_DESCRIPTIONS,
-)
-
+from .supervisor_prompt import SUPERVISOR_PROMPT, AGENT_DESCRIPTIONS
+from .user_agent.user_graph import user_agent
 
 load_dotenv()
 
 
-# ==================== ENVIRONMENT ====================
-
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL")
-
-if not OLLAMA_BASE_URL:
-    raise RuntimeError(
-        "Thiếu biến môi trường OLLAMA_BASE_URL."
-    )
-
-
-# ==================== LLM CONFIGURATION ====================
-
+# 1. Cấu hình LLM
 llm = ChatOllama(
     model=os.getenv("AGENT_MODEL", "qwen3.5:4b"),
-    base_url=OLLAMA_BASE_URL,
+    base_url=os.getenv("OLLAMA_BASE_URL"),
     temperature=0,
     reasoning=False,
     num_ctx=int(os.getenv("AGENT_NUM_CTX", "32768")),
@@ -55,37 +27,39 @@ llm = ChatOllama(
 )
 
 
-# ==================== MULTI AGENT STATE ====================
-
+# 2. State và Runtime Context
 class MultiAgentState(MessagesState):
-
     next_agent: str
     task: str
     visited_agents: list[str]
 
 
-# ==================== RUNTIME CONTEXT ====================
-
 class AgentRuntimeContext(TypedDict):
-
     user_id: str
     access_token: str
 
 
-# ==================== STRUCTURED OUTPUT ====================
-
+# 3. Structured Output
 class SupervisorDecision(BaseModel):
+    mode: Literal[
+        "CHAT",
+        "CAPABILITIES",
+        "AGENT",
+        "FINISH",
+        "CLARIFY",
+        "UNSUPPORTED",
+    ] = Field(description="Chế độ xử lý yêu cầu của khách hàng.")
 
     next_agent: str = Field(
-        description="Tên Agent tiếp theo hoặc FINISH."
+        description="Tên Agent khả dụng khi mode=AGENT, ngược lại là FINISH."
     )
 
     task: str = Field(
-        description="Nhiệm vụ giao cho Agent."
+        description="Nhiệm vụ giao cho Agent khi mode=AGENT."
     )
 
     response: str = Field(
-        description="Phản hồi khách hàng khi chọn FINISH."
+        description="Câu trả lời hội thoại thông thường khi mode=CHAT."
     )
 
 
@@ -95,25 +69,9 @@ supervisor_llm = llm.with_structured_output(
 )
 
 
-# ==================== IMPORT AGENT GRAPHS ====================
-
-# from .user_agent.user_graph import user_agent
-# from .customer_agent.customer_graph import customer_agent
-# from .product_agent.product_graph import product_agent
-# from .cart_agent.cart_graph import cart_agent
-# from .branch_agent.branch_graph import branch_agent
-# from .inventory_agent.inventory_graph import inventory_agent
-# from .promotion_agent.promotion_graph import promotion_agent
-# from .order_agent.order_graph import order_agent
-# from .payment_agent.payment_graph import payment_agent
-# from .warranty_agent.warranty_graph import warranty_agent
-
-
-# ==================== REGISTER AGENT GRAPHS ====================
-
+# 4. Đăng ký các Agent
 AGENT_GRAPHS = {
-
-    # "user_agent": user_agent,
+    "user_agent": user_agent,
     # "customer_agent": customer_agent,
     # "product_agent": product_agent,
     # "cart_agent": cart_agent,
@@ -123,14 +81,11 @@ AGENT_GRAPHS = {
     # "order_agent": order_agent,
     # "payment_agent": payment_agent,
     # "warranty_agent": warranty_agent,
-
 }
 
 
-# ==================== INITIALIZE NODE ====================
-
+# 5. Initialize Node
 def initialize_node(state: MultiAgentState):
-
     return {
         "next_agent": "",
         "task": "",
@@ -138,215 +93,186 @@ def initialize_node(state: MultiAgentState):
     }
 
 
-# ==================== SUPERVISOR NODE ====================
-
+# 6. Supervisor Node
 async def supervisor_node(state: MultiAgentState):
+    messages = state["messages"]
+    visited_agents = state["visited_agents"]
 
-    messages = state.get("messages", [])
-
-    visited_agents = state.get(
-        "visited_agents",
-        [],
-    )
-
-    # ==================== 1. AVAILABLE AGENTS ====================
-
-    available_agents = {
+    # 6.1. Danh sách Agent đã đăng ký
+    registered_agents = {
         name: AGENT_DESCRIPTIONS[name]
         for name in AGENT_GRAPHS
+    }
+
+    # 6.2. Danh sách Agent chưa thực thi trong lượt hiện tại
+    available_agents = {
+        name: description
+        for name, description in registered_agents.items()
         if name not in visited_agents
     }
 
-    agent_list = "\n".join(
-        f"- {name}: {description}"
-        for name, description in available_agents.items()
-    )
+    # 6.3. Lấy lịch sử hội thoại và kết quả Agent
+    history = []
+    results = {}
 
-    if not agent_list:
-        agent_list = "Không có Agent khả dụng."
+    for msg in messages:
+        if isinstance(msg, HumanMessage):
+            history.append(msg)
+            results.clear()
 
+        elif isinstance(msg, AIMessage) and not msg.tool_calls:
+            if msg.name == "supervisor":
+                history.append(msg)
 
-    # ==================== 2. BUILD SYSTEM PROMPT ====================
+            elif msg.name in visited_agents:
+                if isinstance(msg.content, str) and msg.content.strip():
+                    results[msg.name] = msg.content
 
-    system_prompt = (
+    agent_response = "\n\n".join(results.values())
+
+    # 6.4. Nếu tất cả Agent đã thực thi, trả kết quả
+    if visited_agents and not available_agents:
+        return {
+            "next_agent": "FINISH",
+            "task": "",
+            "messages": [
+                AIMessage(
+                    name="supervisor",
+                    content=agent_response or "Agent chưa có phản hồi.",
+                )
+            ],
+        }
+
+    # 6.5. Xây dựng Supervisor Prompt
+    prompt = (
         SUPERVISOR_PROMPT
-        + "\n\nAGENT KHẢ DỤNG:\n"
-        + agent_list
-        + "\n\nAGENT ĐÃ THỰC THI:\n"
-        + str(visited_agents)
+        + "\n\n# RUNTIME INFORMATION"
+        + "\nAgent đã đăng ký: " + str(registered_agents)
+        + "\nAgent khả dụng: " + str(available_agents)
+        + "\nAgent đã thực thi: " + str(visited_agents)
     )
 
-    model_messages = [
-        SystemMessage(content=system_prompt),
-        *messages,
-    ]
+    # 6.6. Gọi Supervisor LLM
+    decision = await supervisor_llm.ainvoke([
+        SystemMessage(content=prompt),
+        *history[-8:],
+        *[
+            AIMessage(name=name, content=result)
+            for name, result in results.items()
+        ],
+    ])
 
+    print("[SUPERVISOR]", decision.mode, decision.next_agent)
 
-    # ==================== 3. CALL LLM ====================
+    # 6.7. Điều phối sang Agent
+    if (
+        decision.mode == "AGENT"
+        and decision.next_agent in available_agents
+        and decision.task.strip()
+    ):
+        return {
+            "next_agent": decision.next_agent,
+            "task": decision.task,
+            "visited_agents": [
+                *visited_agents,
+                decision.next_agent,
+            ],
+        }
 
-    decision = await supervisor_llm.ainvoke(
-        model_messages
-    )
+    # 6.8. Nếu đã có kết quả Agent, giữ nguyên kết quả
+    if visited_agents:
+        response = agent_response or "Agent chưa có phản hồi."
 
-    if not isinstance(decision, SupervisorDecision):
-
-        raise RuntimeError(
-            "Supervisor trả về dữ liệu không hợp lệ."
+    # 6.9. Giới thiệu chức năng thực tế của hệ thống
+    elif decision.mode == "CAPABILITIES":
+        capabilities = "\n".join(
+            f"- {description}"
+            for description in registered_agents.values()
         )
 
+        if capabilities:
+            response = (
+                "Tôi là trợ lý ảo của hệ thống bán lẻ công nghệ.\n\n"
+                "Hiện tại, tôi hỗ trợ các chức năng sau:\n"
+                f"{capabilities}"
+            )
+        else:
+            response = (
+                "Tôi là trợ lý ảo của hệ thống bán lẻ công nghệ. "
+                "Hiện tại chưa có chức năng nghiệp vụ nào khả dụng."
+            )
 
-    # ==================== 4. FINISH ====================
+    # 6.10. Hội thoại thông thường
+    elif decision.mode == "CHAT":
+        response = decision.response.strip() or "Tôi có thể hỗ trợ gì cho bạn?"
 
-    if decision.next_agent == "FINISH":
+    # 6.11. Nghiệp vụ chưa được hỗ trợ
+    elif decision.mode == "UNSUPPORTED":
+        response = "Chức năng này hiện chưa được hỗ trợ."
 
-        return {
-            "next_agent": "FINISH",
-            "task": "",
-            "messages": [
-                AIMessage(
-                    name="supervisor",
-                    content=(
-                        decision.response.strip()
-                        or "Hệ thống chưa có phản hồi phù hợp."
-                    ),
-                )
-            ],
-        }
-
-
-    # ==================== 5. VALIDATE DECISION ====================
-
-    if (
-        decision.next_agent not in available_agents
-        or not decision.task.strip()
+    # 6.12. Supervisor lựa chọn Agent chưa được đăng ký
+    elif (
+        decision.mode == "AGENT"
+        and decision.next_agent not in registered_agents
     ):
+        print("[SUPERVISOR] UNAVAILABLE AGENT:", decision.next_agent)
 
-        return {
-            "next_agent": "FINISH",
-            "task": "",
-            "messages": [
-                AIMessage(
-                    name="supervisor",
-                    content=(
-                        "Hệ thống chưa thể điều phối "
-                        "yêu cầu này."
-                    ),
-                )
-            ],
-        }
+        response = "Chức năng này hiện chưa được hỗ trợ."
 
+    # 6.13. Yêu cầu chưa rõ ràng hoặc quyết định không hợp lệ
+    else:
+        response = "Bạn vui lòng mô tả rõ hơn yêu cầu."
 
-    # ==================== 6. ROUTE TO AGENT ====================
-
-    print(
-        f"[SUPERVISOR] Next Agent: {decision.next_agent}"
-    )
-
+    # 6.14. Trả về kết quả
     return {
-        "next_agent": decision.next_agent,
-
-        "task": decision.task,
-
-        "visited_agents": [
-            *visited_agents,
-            decision.next_agent,
+        "next_agent": "FINISH",
+        "task": "",
+        "messages": [
+            AIMessage(
+                name="supervisor",
+                content=response,
+            )
         ],
     }
 
 
-# ==================== ROUTER ====================
-
-def route_after_supervisor(
-    state: MultiAgentState,
-):
-
-    next_agent = state.get(
-        "next_agent",
-        "FINISH",
-    )
+# 7. Router
+def route_after_supervisor(state: MultiAgentState):
+    next_agent = state["next_agent"]
 
     if next_agent in AGENT_GRAPHS:
-
         return next_agent
 
     return END
 
 
-# ==================== BUILD MULTI AGENT GRAPH ====================
-
+# 8. Xây dựng Graph
 builder = StateGraph(
     MultiAgentState,
     context_schema=AgentRuntimeContext,
 )
 
+builder.add_node("initialize", initialize_node)
+builder.add_node("supervisor", supervisor_node)
 
-# ==================== REGISTER NODES ====================
+for name, graph in AGENT_GRAPHS.items():
+    builder.add_node(name, graph)
+    builder.add_edge(name, "supervisor")
 
-builder.add_node(
-    "initialize",
-    initialize_node,
-)
-
-builder.add_node(
-    "supervisor",
-    supervisor_node,
-)
-
-
-# ==================== REGISTER SUBGRAPHS ====================
-
-for agent_name, agent_graph in AGENT_GRAPHS.items():
-
-    builder.add_node(
-        agent_name,
-        agent_graph,
-    )
-
-    builder.add_edge(
-        agent_name,
-        "supervisor",
-    )
-
-
-# ==================== REGISTER EDGES ====================
-
-builder.add_edge(
-    START,
-    "initialize",
-)
-
-builder.add_edge(
-    "initialize",
-    "supervisor",
-)
-
-
-# ==================== CONDITIONAL EDGES ====================
+builder.add_edge(START, "initialize")
+builder.add_edge("initialize", "supervisor")
 
 builder.add_conditional_edges(
     "supervisor",
     route_after_supervisor,
-    {
-        **{
-            name: name
-            for name in AGENT_GRAPHS
-        },
-
-        END: END,
-    },
+    {**{name: name for name in AGENT_GRAPHS}, END: END},
 )
 
 
-# ==================== MONGODB CHECKPOINTER ====================
-
+# 9. Checkpointer và Compile
 checkpointer = MongoDBSaver(
     mongo_client,
     db_name="multi_agent_service",
 )
 
-
-# ==================== COMPILE GRAPH ====================
-
-multi_agent = builder.compile(
-    checkpointer=checkpointer,
-)
+multi_agent = builder.compile(checkpointer=checkpointer)

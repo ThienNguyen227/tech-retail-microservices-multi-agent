@@ -7,7 +7,7 @@ import {
   Bot, X, Send, MessageCircle, Minus, Plus, MessageSquare,
   Trash2, PanelLeftClose, PanelLeftOpen, LoaderCircle,
   MoreHorizontal, Pencil, AlertTriangle, Sparkles, RefreshCw,
-  ArrowUpRight, LogIn,
+  ArrowUpRight, LogIn, ShieldCheck, Check,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -16,6 +16,8 @@ import {
   aiServiceMultiAgent,
   type Conversation,
   type ConversationMessage,
+  type Approval,
+  type ApprovalStatus,
 } from "@/lib/axios/services/customer-services/ai_service_multi_agent";
 
 // ==================== MARKDOWN ====================
@@ -79,7 +81,7 @@ function MarkdownMessage({ content }: { content: string }) {
 // ==================== TYPES / HELPERS ====================
 
 type Dialog = { type: "rename" | "delete"; conversation: Conversation };
-type Operation = "send" | "create" | "rename" | "delete";
+type Operation = "send" | "resume" | "create" | "rename" | "delete";
 
 const NEW_TITLE = "Cuộc trò chuyện mới";
 const iconButton = "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 disabled:cursor-not-allowed disabled:opacity-40";
@@ -169,6 +171,9 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
   const [activeId, setActiveId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [input, setInput] = useState("");
+  const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [approvalStatus, setApprovalStatus] = useState<ApprovalStatus | null>(null);
+  const [decisions, setDecisions] = useState<Record<string, boolean>>({});
   const [loadingList, setLoadingList] = useState(Boolean(sessionUser));
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [loadedId, setLoadedId] = useState<string | null>(null);
@@ -196,7 +201,9 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
   const busy = Boolean(operation);
   const historyReady = !activeId || (loadedId === activeId && !loadingMessages && !historyError);
   const visibleMessages = loadedId === activeId ? messages : [];
-  const canSend = loggedIn && !busy && !loadingList && !listError && historyReady && !dialog;
+  const canInteract = loggedIn && !busy && !loadingList && !listError && historyReady && !dialog;
+  const canSend = canInteract && (!activeId || approvalStatus === "IDLE") && approvals.length === 0;
+  const canResolve = canInteract && Boolean(activeId) && approvalStatus === "WAITING_CONFIRMATION" && approvals.length > 0;
 
   useEffect(() => {
     mounted.current = true;
@@ -208,6 +215,7 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
     if (!loggedIn) {
       setConversations([]); setActiveId(null); setMessages([]); setLoadedId(null);
       setInput(""); setPendingMessage(""); setDialog(null); setMenuId(null);
+      setApprovals([]); setApprovalStatus(null); setDecisions({});
       setLoadingList(false);
       return;
     }
@@ -236,17 +244,22 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
   useEffect(() => {
     if (!loggedIn || !activeId) {
       setMessages([]); setLoadedId(null); setLoadingMessages(false); setHistoryError(false);
+      setApprovals([]); setApprovalStatus(null); setDecisions({});
       return;
     }
     let cancelled = false;
     const conversationId = activeId;
     setLoadingMessages(true); setLoadedId(null); setHistoryError(false); setMessageError("");
+    setApprovals([]); setApprovalStatus(null); setDecisions({});
     async function load() {
       try {
         const data = await aiServiceMultiAgent.getConversationMessages(conversationId);
+        const pending = await aiServiceMultiAgent.getPendingApprovals(conversationId);
         if (cancelled || readSessionUser() !== sessionUser) return;
         if (!Array.isArray(data.messages)) throw new Error("Dữ liệu tin nhắn không hợp lệ.");
-        setMessages(data.messages); setLoadedId(conversationId);
+        setMessages(data.messages);
+        setApprovals(pending.approvals); setApprovalStatus(pending.status); setDecisions({});
+        setLoadedId(conversationId);
       } catch (error) {
         if (cancelled || readSessionUser() !== sessionUser) return;
         if (isUnauthorized(error)) setAuthExpired(true);
@@ -263,7 +276,7 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [messages, pendingMessage, operation, loadedId]);
+  }, [messages, pendingMessage, operation, loadedId, approvals]);
 
   useEffect(() => {
     if (!menuId) return;
@@ -295,6 +308,7 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
   function selectConversation(conversationId: string) {
     if (lock.current || dialog || loadingList || activeId === conversationId) return;
     setActiveId(conversationId); setInput(""); setMessageError(""); setMenuId(null);
+    setLoadedId(null); setApprovals([]); setApprovalStatus(null); setDecisions({});
     if (window.innerWidth < 640) setSidebarOpen(false);
   }
   async function refreshConversations() {
@@ -310,7 +324,7 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
   // 3. POST - CREATE CONVERSATION
   async function createConversation() {
     if (loadingList || !historyReady || dialog || !loggedIn || lock.current) return;
-    if (activeId && messages.length === 0) { setInput(""); setMessageError(""); inputRef.current?.focus(); return; }
+    if (activeId && messages.length === 0 && approvalStatus === "IDLE") { setInput(""); setMessageError(""); inputRef.current?.focus(); return; }
     if (!begin("create")) return;
     setListError(""); setMessageError("");
     try {
@@ -320,6 +334,7 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
       const now = new Date().toISOString();
       setConversations((previous) => [{ conversation_id: data.conversation_id, title: data.title || NEW_TITLE, created_at: now, updated_at: now }, ...previous.filter((item) => item.conversation_id !== data.conversation_id)]);
       setActiveId(data.conversation_id); setInput("");
+      setLoadedId(null); setApprovals([]); setApprovalStatus(null); setDecisions({});
       if (window.innerWidth < 640) setSidebarOpen(false);
     } catch (error) { report(error, setListError, "Không thể tạo cuộc trò chuyện."); }
     finally { finish(); }
@@ -346,6 +361,9 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
       const sent: ConversationMessage = { id: crypto.randomUUID(), role: "user", content, created_at: now };
       const answer: ConversationMessage = { id: crypto.randomUUID(), role: "assistant", content: data.message, created_at: now };
       setMessages((previous) => [...(conversationId ? previous : []), sent, answer]);
+      setApprovals(data.approvals);
+      setApprovalStatus(data.status === "COMPLETED" ? "IDLE" : "WAITING_CONFIRMATION");
+      setDecisions({});
       setLoadedId(serverId); setActiveId(serverId); setPendingMessage("");
       await refreshConversations();
     } catch (error) {
@@ -354,7 +372,49 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
         report(error, setMessageError, "Multi-Agent chưa thể xử lý yêu cầu.");
         // Không tự gửi lại: Backend có thể đã thực thi một thao tác ghi.
         // Với hội thoại chưa có ID, tải lại danh sách để người dùng kiểm tra.
-        if (!conversationId) await refreshConversations();
+        if (conversationId) {
+          // Chặn gửi thêm cho tới khi người dùng kiểm tra trạng thái thực tế.
+          setHistoryError(true);
+        } else {
+          setListVersion((v) => v + 1);
+        }
+      }
+    } finally {
+      if (stillCurrent()) setPendingMessage("");
+      finish();
+    }
+  }
+
+  // HITL: gửi quyết định của khách hàng, không gửi chữ "Xác nhận" vào LLM.
+  async function resolveApprovals(selected: Record<string, boolean>) {
+    if (!activeId || !canResolve) return;
+    if (Object.keys(selected).length !== approvals.length
+      || approvals.some((item) => typeof selected[item.interrupt_id] !== "boolean")) return;
+    if (!begin("resume")) return;
+
+    const conversationId = activeId;
+    const content = approvals.map((item) =>
+      `${item.action}: ${selected[item.interrupt_id] ? "Xác nhận" : "Hủy"}`
+    ).join("\n");
+    setPendingMessage(content); setMessageError("");
+
+    try {
+      const data = await aiServiceMultiAgent.resume(conversationId, selected);
+      if (!stillCurrent()) return;
+      const now = new Date().toISOString();
+      setMessages((previous) => [...previous,
+        { id: crypto.randomUUID(), role: "user", content, created_at: now },
+        { id: crypto.randomUUID(), role: "assistant", content: data.message, created_at: now },
+      ]);
+      setApprovals(data.approvals);
+      setApprovalStatus(data.status === "COMPLETED" ? "IDLE" : "WAITING_CONFIRMATION");
+      setDecisions({}); setPendingMessage("");
+      await refreshConversations();
+    } catch (error) {
+      if (stillCurrent()) {
+        // Không tự động gửi lại quyết định: PATCH có thể đã được thực thi.
+        setHistoryError(true); setDecisions({});
+        report(error, setMessageError, "Chưa xác định được kết quả. Hãy kiểm tra lịch sử trước khi tiếp tục.");
       }
     } finally {
       if (stillCurrent()) setPendingMessage("");
@@ -389,6 +449,7 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
       setConversations(remaining);
       if (activeId === conversationId) {
         setActiveId(remaining[0]?.conversation_id ?? null); setMessages([]); setLoadedId(null); setInput(""); setMessageError("");
+        setApprovals([]); setApprovalStatus(null); setDecisions({});
       }
       setDialog(null);
     } catch (error) { report(error, setDialogError, "Không thể xóa cuộc trò chuyện."); }
@@ -403,7 +464,7 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void sendMessage(); }
   }
-  const status = operation === "send" ? "Đang xử lý yêu cầu..." : operation === "create" ? "Đang tạo hội thoại..." : operation === "rename" ? "Đang đổi tên..." : operation === "delete" ? "Đang xóa hội thoại..." : activeConversation?.title || "Trợ lý bán lẻ công nghệ";
+  const status = operation === "resume" ? "Đang xử lý xác nhận..." : operation === "send" ? "Đang xử lý yêu cầu..." : operation === "create" ? "Đang tạo hội thoại..." : operation === "rename" ? "Đang đổi tên..." : operation === "delete" ? "Đang xóa hội thoại..." : approvalStatus === "WAITING_CONFIRMATION" ? "Đang chờ bạn xác nhận" : approvalStatus === "INCOMPLETE" ? "Lượt xử lý chưa hoàn tất" : activeConversation?.title || "Trợ lý bán lẻ công nghệ";
 
   return (
     <section id={id} aria-label="Trợ lý Multi-Agent" className="relative flex h-[min(720px,calc(100dvh-112px))] w-[min(940px,calc(100vw-32px))] overflow-hidden rounded-3xl border border-slate-200 bg-white text-slate-800 shadow-2xl shadow-slate-900/20">
@@ -462,7 +523,42 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
               <div className="space-y-5">
                 {visibleMessages.map((message) => <MessageBubble key={message.id} message={message} />)}
                 {pendingMessage && <MessageBubble message={{ id: "pending", role: "user", content: pendingMessage, created_at: "" }} />}
-                {operation === "send" && pendingMessage && <div className="flex items-start gap-2.5"><div className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-teal-100 text-teal-700"><Bot size={18} /></div><div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-slate-100 bg-white px-4 py-3 text-sm text-slate-500 shadow-sm"><LoaderCircle size={16} className="animate-spin text-teal-700" /> AI đang xử lý...</div></div>}
+                {(operation === "send" || operation === "resume") && pendingMessage && <div className="flex items-start gap-2.5"><div className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-teal-100 text-teal-700"><Bot size={18} /></div><div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-slate-100 bg-white px-4 py-3 text-sm text-slate-500 shadow-sm"><LoaderCircle size={16} className="animate-spin text-teal-700" /> AI đang xử lý...</div></div>}
+                {activeId && loadedId === activeId && approvals.length > 0 && (
+                  <div className="ml-10 space-y-3 rounded-2xl border border-teal-200 bg-white p-4 shadow-sm">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-teal-800"><ShieldCheck size={19} /> Xác nhận thao tác</div>
+                    <p className="text-xs leading-5 text-slate-500">Kiểm tra thông tin trước khi quyết định. AI đang chờ phản hồi của bạn.</p>
+                    {approvals.map((approval) => (
+                      <div key={approval.interrupt_id} className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                        <p className="break-words text-sm font-medium">{approval.message}</p>
+                        <dl className="space-y-2">
+                          {Object.entries(approval.data).map(([key, value]) => (
+                            <div key={key} className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 text-xs">
+                              <dt className="text-slate-500">{key === "user_name" ? "Tên tài khoản mới" : key === "user_phone" ? "Số điện thoại mới" : key}</dt>
+                              <dd className="min-w-0 whitespace-pre-wrap break-all font-semibold text-slate-800">{typeof value === "string" ? value : JSON.stringify(value)}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                        <div className="flex flex-wrap justify-end gap-2">
+                          {[false, true].map((approved) => (
+                            <button key={String(approved)} type="button" disabled={!canResolve}
+                              aria-pressed={approvals.length > 1 ? decisions[approval.interrupt_id] === approved : undefined}
+                              onClick={() => {
+                                if (approvals.length === 1) void resolveApprovals({ [approval.interrupt_id]: approved });
+                                else setDecisions((prev) => ({ ...prev, [approval.interrupt_id]: approved }));
+                              }}
+                              className={`${approved ? primaryButton : "inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-40"} ${approvals.length > 1 && decisions[approval.interrupt_id] === approved ? "ring-2 ring-teal-500 ring-offset-2" : ""}`}>
+                              {approved ? <Check size={16} /> : <X size={16} />}{approved ? "Xác nhận" : "Hủy"}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                    {approvals.length > 1 && <button type="button" className={`${primaryButton} w-full`} disabled={!canResolve || approvals.some((a) => typeof decisions[a.interrupt_id] !== "boolean")} onClick={() => void resolveApprovals(decisions)}>Gửi các quyết định</button>}
+                    {operation === "resume" && <p className="flex items-center gap-2 text-xs text-teal-700"><LoaderCircle size={15} className="animate-spin" /> Đang xử lý quyết định...</p>}
+                  </div>
+                )}
+                {activeId && loadedId === activeId && approvalStatus === "INCOMPLETE" && <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-5 text-amber-800">Lượt xử lý trước chưa hoàn tất. Hãy kiểm tra lại trạng thái trước khi tiếp tục. Không tự gửi lại yêu cầu. <button type="button" disabled={busy} onClick={() => setHistoryVersion((v) => v + 1)} className="font-semibold underline disabled:opacity-40">Kiểm tra lại</button></div>}
               </div>
             </>}
         </div>
@@ -471,7 +567,7 @@ function ChatPanel({ id, sessionUser, onClose }: { id: string; sessionUser: stri
           {messageError && <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl bg-red-50 px-3 py-2.5 text-xs leading-5 text-red-700"><AlertTriangle size={15} className="mt-0.5 shrink-0" /><div className="min-w-0 flex-1 break-words">{messageError}{activeId && <button type="button" disabled={busy} onClick={() => setHistoryVersion((v) => v + 1)} className="ml-2 font-semibold underline underline-offset-2 disabled:opacity-40">Kiểm tra lịch sử</button>}</div></div>}
           {listError && !sidebarOpen && <p role="alert" className="mb-2 rounded-xl bg-red-50 px-3 py-2 text-xs text-red-700">{listError} <button type="button" disabled={busy || loadingList} onClick={() => setListVersion((v) => v + 1)} className="font-semibold underline">Tải lại</button></p>}
           <div className="flex items-end gap-2 rounded-2xl border border-slate-200 bg-slate-50 p-2 transition focus-within:border-teal-400 focus-within:ring-2 focus-within:ring-teal-100">
-            <textarea ref={inputRef} aria-label="Nội dung tin nhắn" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={handleKeyDown} placeholder={!loggedIn ? "Đăng nhập để trò chuyện..." : "Nhập câu hỏi của bạn..."} disabled={!canSend} rows={2} className="max-h-32 min-h-11 min-w-0 flex-1 resize-y bg-transparent px-2 py-2 text-sm leading-5 outline-none placeholder:text-slate-400 disabled:cursor-not-allowed" />
+            <textarea ref={inputRef} aria-label="Nội dung tin nhắn" value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={handleKeyDown} placeholder={!loggedIn ? "Đăng nhập để trò chuyện..." : approvalStatus === "WAITING_CONFIRMATION" ? "Vui lòng xác nhận hoặc hủy thao tác..." : approvalStatus === "INCOMPLETE" ? "Lượt xử lý trước chưa hoàn tất..." : "Nhập câu hỏi của bạn..."} disabled={!canSend} rows={2} className="max-h-32 min-h-11 min-w-0 flex-1 resize-y bg-transparent px-2 py-2 text-sm leading-5 outline-none placeholder:text-slate-400 disabled:cursor-not-allowed" />
             <button type="submit" aria-label="Gửi tin nhắn" disabled={!canSend || !input.trim()} className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-teal-700 text-white transition hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-40">{operation === "send" ? <LoaderCircle size={19} className="animate-spin" /> : <Send size={18} />}</button>
           </div>
           <p className="mt-2 text-center text-[10px] leading-4 text-slate-400">Enter để gửi · Shift + Enter để xuống dòng · AI có thể đưa ra thông tin chưa chính xác.</p>
