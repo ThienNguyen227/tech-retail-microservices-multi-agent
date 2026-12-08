@@ -6,6 +6,9 @@ import { WarrantyListModule } from './admin_sesion/warranty_list/warranty_list.m
 import { CreateWarrantyRequestModule } from './admin_sesion/create_warranty_request/create_warranty_request.module';
 import { UpdateWarrantyRequestModule } from './admin_sesion/update_warranty_request/update_warranty_request.module';
 import { SearchWarrantyModule } from './ai_session/search_warranty/search_warranty.module';
+
+// MULTI-AGENT
+import { WarrantyInformationMultiAgentModule } from './customer_session/multi_agent/warranty_information/warranty_information.module';
 @Module({
   imports: [
     PrismaModule, 
@@ -21,6 +24,9 @@ import { SearchWarrantyModule } from './ai_session/search_warranty/search_warran
 
     // AI-SESSION
     SearchWarrantyModule,
+
+    // MULTI-AGENT
+    WarrantyInformationMultiAgentModule,
   ],
 })
 export class AppModule {}
