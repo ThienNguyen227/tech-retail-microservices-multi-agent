@@ -227,7 +227,7 @@ const PUBLIC_ENDPOINTS = [
 
 export const customerAxios = axios.create({
   withCredentials: true,
-  timeout: 30000,
+  timeout: 180000,
 });
 
 interface RetryConfig extends InternalAxiosRequestConfig {

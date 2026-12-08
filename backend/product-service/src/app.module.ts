@@ -27,6 +27,10 @@ import { ProductCreateAdminModule } from './admin_session/product_create/product
 import { ProductVariantAdminModule } from './admin_session/product_variant/product_variant.module';
 import { DashboardAdminModule } from './admin_session/dashboard/dashboard.module';
 
+// MULTI-AGENT
+import { GetProductDetailModule } from './customer_session/multi-agent/get_product_detail/get_product_detail.module';
+import { CompareProductModule } from './customer_session/multi-agent/compare_product/compare_product.module';
+import { SearchProductMultiAgentModule } from './customer_session/multi-agent/search_product/search_product.module';
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -70,6 +74,11 @@ import { DashboardAdminModule } from './admin_session/dashboard/dashboard.module
     ProductCreateAdminModule,
     ProductVariantAdminModule,
     DashboardAdminModule,
+
+    // MULTI-AGENT
+    GetProductDetailModule,
+    CompareProductModule,
+    SearchProductMultiAgentModule,
 
   ],
 })
