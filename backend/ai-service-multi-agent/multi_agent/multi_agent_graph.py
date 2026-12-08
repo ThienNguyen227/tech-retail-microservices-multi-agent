@@ -1,4 +1,5 @@
 import os
+from time import perf_counter
 from typing import TypedDict, Literal
 
 from dotenv import load_dotenv
@@ -12,6 +13,7 @@ from .multi_agent_database import mongo_client
 from .supervisor_prompt import SUPERVISOR_PROMPT, AGENT_DESCRIPTIONS
 from .user_agent.user_graph import user_agent
 from .customer_agent.customer_graph import customer_agent
+from .product_agent.product_graph import product_agent
 
 load_dotenv()
 
@@ -33,6 +35,7 @@ class MultiAgentState(MessagesState):
     next_agent: str
     task: str
     visited_agents: list[str]
+    single_agent: bool
 
 
 class AgentRuntimeContext(TypedDict):
@@ -56,11 +59,20 @@ class SupervisorDecision(BaseModel):
     )
 
     task: str = Field(
-        description="Nhiệm vụ giao cho Agent khi mode=AGENT."
+        description="Nhiệm vụ đầy đủ giao cho Agent khi mode=AGENT."
     )
 
     response: str = Field(
         description="Câu trả lời hội thoại thông thường khi mode=CHAT."
+    )
+
+    single_agent: bool = Field(
+        default=False,
+        description=(
+            "True chỉ khi toàn bộ yêu cầu có thể được xử lý bởi một Agent "
+            "đã đăng ký. False nếu cần nhiều Agent, có phần chưa được hỗ trợ "
+            "hoặc chưa chắc chắn. False nếu mode khác AGENT."
+        ),
     )
 
 
@@ -74,7 +86,7 @@ supervisor_llm = llm.with_structured_output(
 AGENT_GRAPHS = {
     "user_agent": user_agent,
     "customer_agent": customer_agent,
-    # "product_agent": product_agent,
+    "product_agent": product_agent,
     # "cart_agent": cart_agent,
     # "branch_agent": branch_agent,
     # "inventory_agent": inventory_agent,
@@ -91,13 +103,30 @@ def initialize_node(state: MultiAgentState):
         "next_agent": "",
         "task": "",
         "visited_agents": [],
+        "single_agent": False,
+    }
+
+
+# Hàm kết thúc điều phối: giữ nguyên phản hồi thực tế của Agent.
+def finish_response(response: str, reason: str):
+    print("[SUPERVISOR] FINISH", reason)
+    return {
+        "next_agent": "FINISH",
+        "task": "",
+        "messages": [
+            AIMessage(
+                name="supervisor",
+                content=response,
+            )
+        ],
     }
 
 
 # 6. Supervisor Node
 async def supervisor_node(state: MultiAgentState):
     messages = state["messages"]
-    visited_agents = state["visited_agents"]
+    visited_agents = state.get("visited_agents", [])
+    single_agent = state.get("single_agent", False)
 
     # 6.1. Danh sách Agent đã đăng ký
     registered_agents = {
@@ -131,29 +160,48 @@ async def supervisor_node(state: MultiAgentState):
 
     agent_response = "\n\n".join(results.values())
 
-    # 6.4. Nếu tất cả Agent đã thực thi, trả kết quả
-    if visited_agents and not available_agents:
-        return {
-            "next_agent": "FINISH",
-            "task": "",
-            "messages": [
-                AIMessage(
-                    name="supervisor",
-                    content=agent_response or "Agent chưa có phản hồi.",
-                )
-            ],
-        }
+    # 6.4. Kết thúc sớm nếu chỉ cần một Agent và đã có phản hồi.
+    # Không gọi Supervisor LLM lần thứ hai.
+    if (
+        single_agent
+        and len(visited_agents) == 1
+        and visited_agents[0] in results
+    ):
+        return finish_response(agent_response, "SINGLE_AGENT")
 
-    # 6.5. Xây dựng Supervisor Prompt
+    # 6.5. Không còn Agent khả dụng.
+    if visited_agents and not available_agents:
+        return finish_response(
+            agent_response or "Agent chưa có phản hồi.",
+            "NO_REMAINING_AGENTS",
+        )
+
+    # 6.6. Xây dựng Supervisor Prompt
     prompt = (
         SUPERVISOR_PROMPT
-        + "\n\n# RUNTIME INFORMATION"
+        + "\n\n# QUY TẮC BỔ SUNG CHO STRUCTURED OUTPUT\n"
+        + "- single_agent=True chỉ khi một Agent đã đăng ký có thể xử lý "
+        "toàn bộ yêu cầu hiện tại.\n"
+        + "- Nếu single_agent=True, task phải bao gồm mọi yêu cầu thuộc "
+        "Agent đó, không chỉ một phần yêu cầu.\n"
+        + "- Nhiều Tool thuộc cùng một Agent vẫn là yêu cầu một Agent.\n"
+        + "- Ví dụ: tìm kiếm và so sánh sản phẩm thuộc product_agent: True.\n"
+        + "- Ví dụ: xem tài khoản và địa chỉ nhận hàng: False.\n"
+        + "- Nếu có nghiệp vụ thuộc Agent khác, chưa được hỗ trợ hoặc "
+        "chưa chắc chắn, single_agent=False.\n"
+        + "- Nếu mode khác AGENT hoặc đã có Agent thực thi, "
+        "single_agent=False.\n"
+        + "- Không chọn lại Agent đã thực thi. Nếu không còn nghiệp vụ "
+        "cần điều phối, chọn FINISH.\n"
+        + "\n# RUNTIME INFORMATION"
         + "\nAgent đã đăng ký: " + str(registered_agents)
         + "\nAgent khả dụng: " + str(available_agents)
         + "\nAgent đã thực thi: " + str(visited_agents)
     )
 
-    # 6.6. Gọi Supervisor LLM
+    # 6.7. Gọi Supervisor LLM và đo thời gian
+    started_at = perf_counter()
+
     decision = await supervisor_llm.ainvoke([
         SystemMessage(content=prompt),
         *history[-8:],
@@ -163,28 +211,46 @@ async def supervisor_node(state: MultiAgentState):
         ],
     ])
 
-    print("[SUPERVISOR]", decision.mode, decision.next_agent)
+    print(
+        "[SUPERVISOR] DECISION",
+        decision.mode,
+        decision.next_agent,
+        f"single_agent={decision.single_agent}",
+        f"elapsed={perf_counter() - started_at:.2f}s",
+    )
 
-    # 6.7. Điều phối sang Agent
+    # 6.8. Điều phối sang Agent nếu quyết định hợp lệ
     if (
         decision.mode == "AGENT"
         and decision.next_agent in available_agents
         and decision.task.strip()
     ):
+        print("[SUPERVISOR] AGENT", decision.next_agent)
+
         return {
             "next_agent": decision.next_agent,
             "task": decision.task,
+            "single_agent": (
+                decision.single_agent if not visited_agents else False
+            ),
             "visited_agents": [
                 *visited_agents,
                 decision.next_agent,
             ],
         }
 
-    # 6.8. Nếu đã có kết quả Agent, giữ nguyên kết quả
+    # 6.9. Nếu Supervisor chọn lại Agent đã chạy, không thực thi lại.
+    if (
+        decision.mode == "AGENT"
+        and decision.next_agent in visited_agents
+    ):
+        print("[SUPERVISOR] SKIP VISITED AGENT:", decision.next_agent)
+
+    # Nếu đã có kết quả Agent, giữ nguyên phản hồi.
     if visited_agents:
         response = agent_response or "Agent chưa có phản hồi."
 
-    # 6.9. Giới thiệu chức năng thực tế của hệ thống
+    # 6.10. Giới thiệu chức năng thực tế của hệ thống
     elif decision.mode == "CAPABILITIES":
         capabilities = "\n".join(
             f"- {description}"
@@ -203,38 +269,28 @@ async def supervisor_node(state: MultiAgentState):
                 "Hiện tại chưa có chức năng nghiệp vụ nào khả dụng."
             )
 
-    # 6.10. Hội thoại thông thường
+    # 6.11. Hội thoại thông thường
     elif decision.mode == "CHAT":
         response = decision.response.strip() or "Tôi có thể hỗ trợ gì cho bạn?"
 
-    # 6.11. Nghiệp vụ chưa được hỗ trợ
+    # 6.12. Nghiệp vụ chưa được hỗ trợ
     elif decision.mode == "UNSUPPORTED":
         response = "Chức năng này hiện chưa được hỗ trợ."
 
-    # 6.12. Supervisor lựa chọn Agent chưa được đăng ký
+    # 6.13. Supervisor lựa chọn Agent chưa được đăng ký
     elif (
         decision.mode == "AGENT"
         and decision.next_agent not in registered_agents
     ):
         print("[SUPERVISOR] UNAVAILABLE AGENT:", decision.next_agent)
-
         response = "Chức năng này hiện chưa được hỗ trợ."
 
-    # 6.13. Yêu cầu chưa rõ ràng hoặc quyết định không hợp lệ
+    # 6.14. Yêu cầu chưa rõ hoặc quyết định không hợp lệ
     else:
         response = "Bạn vui lòng mô tả rõ hơn yêu cầu."
 
-    # 6.14. Trả về kết quả
-    return {
-        "next_agent": "FINISH",
-        "task": "",
-        "messages": [
-            AIMessage(
-                name="supervisor",
-                content=response,
-            )
-        ],
-    }
+    # 6.15. Trả về kết quả
+    return finish_response(response, decision.mode)
 
 
 # 7. Router
