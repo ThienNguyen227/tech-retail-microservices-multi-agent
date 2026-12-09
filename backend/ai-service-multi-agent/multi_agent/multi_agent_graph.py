@@ -14,6 +14,7 @@ from .supervisor_prompt import SUPERVISOR_PROMPT, AGENT_DESCRIPTIONS
 from .user_agent.user_graph import user_agent
 from .customer_agent.customer_graph import customer_agent
 from .product_agent.product_graph import product_agent
+from .branch_agent.branch_graph import branch_agent
 from .warranty_agent.warranty_graph import warranty_agent
 
 load_dotenv()
@@ -89,7 +90,7 @@ AGENT_GRAPHS = {
     "customer_agent": customer_agent,
     "product_agent": product_agent,
     # "cart_agent": cart_agent,
-    # "branch_agent": branch_agent,
+    "branch_agent": branch_agent,
     # "inventory_agent": inventory_agent,
     # "promotion_agent": promotion_agent,
     # "order_agent": order_agent,
