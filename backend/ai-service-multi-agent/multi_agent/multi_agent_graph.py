@@ -1,21 +1,27 @@
 import os
+import json
 from time import perf_counter
-from typing import TypedDict, Literal
+from typing import Annotated, TypedDict, Literal
+from copy import deepcopy
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 from langchain_ollama import ChatOllama
-from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
+from langchain_core.messages import (
+    SystemMessage, HumanMessage, AIMessage, ToolMessage,
+)
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import StateGraph, MessagesState, START, END
 from langgraph.checkpoint.mongodb import MongoDBSaver
+from langgraph.types import Send
+from langgraph.runtime import Runtime
+from langgraph.errors import GraphBubbleUp
 
 from .multi_agent_database import mongo_client
 from .supervisor_prompt import SUPERVISOR_PROMPT, AGENT_DESCRIPTIONS
-from .user_agent.user_graph import user_agent
-from .customer_agent.customer_graph import customer_agent
-from .product_agent.product_graph import product_agent
-from .branch_agent.branch_graph import branch_agent
-from .warranty_agent.warranty_graph import warranty_agent
+from .information_agent.information_agent_graph import information_agent
+from .profile_agent.profile_agent_graph import profile_agent
+from .consulting_agent.consulting_agent_graph import consulting_agent
 
 load_dotenv()
 
@@ -33,11 +39,43 @@ llm = ChatOllama(
 
 
 # 2. State và Runtime Context
+class ParallelAgentResult(TypedDict):
+    agent: str
+    content: str
+    verified: bool
+
+
+def merge_parallel_results(
+    current: dict[str, ParallelAgentResult],
+    update: dict[str, ParallelAgentResult],
+) -> dict[str, ParallelAgentResult]:
+    # Initialize gửi {} để xóa kết quả của lượt trước.
+    # Mỗi worker chỉ trả về một key khác nhau.
+    if not update:
+        return {}
+    return {**current, **update}
+
+
 class MultiAgentState(MessagesState):
     next_agent: str
     task: str
+    required_agents: list[str]
+    agent_tasks: dict[str, str]
     visited_agents: list[str]
+    agent_results: dict[str, str]
+    agent_start_index: int
     single_agent: bool
+    unsupported: list[str]
+    independent_read_only: bool
+    parallel_results: Annotated[
+        dict[str, ParallelAgentResult], merge_parallel_results
+    ]
+    failed_agents: list[str]
+
+
+class ParallelAgentInput(MessagesState):
+    agent_name: str
+    task: str
 
 
 class AgentRuntimeContext(TypedDict):
@@ -46,35 +84,26 @@ class AgentRuntimeContext(TypedDict):
 
 
 # 3. Structured Output
+class AgentTask(BaseModel):
+    agent: str = Field(description="Tên Agent đã đăng ký.")
+    task: str = Field(description="Toàn bộ nhiệm vụ thuộc Agent này.")
+
+
 class SupervisorDecision(BaseModel):
     mode: Literal[
-        "CHAT",
-        "CAPABILITIES",
-        "AGENT",
-        "FINISH",
-        "CLARIFY",
-        "UNSUPPORTED",
-    ] = Field(description="Chế độ xử lý yêu cầu của khách hàng.")
-
-    next_agent: str = Field(
-        description="Tên Agent khả dụng khi mode=AGENT, ngược lại là FINISH."
+        "CHAT", "CAPABILITIES", "AGENT", "CLARIFY", "UNSUPPORTED"
+    ]
+    tasks: list[AgentTask] = Field(
+        description="Danh sách đầy đủ Agent và nhiệm vụ. Mỗi Agent xuất hiện tối đa một lần."
     )
-
-    task: str = Field(
-        description="Nhiệm vụ đầy đủ giao cho Agent khi mode=AGENT."
+    independent_read_only: bool = Field(
+        description="True chỉ khi mọi nhiệm vụ là tra cứu độc lập, không thay đổi dữ liệu và không phụ thuộc kết quả nhau."
     )
-
+    unsupported: list[str] = Field(
+        description="Các nghiệp vụ được yêu cầu nhưng chưa được hỗ trợ; rỗng nếu không có."
+    )
     response: str = Field(
-        description="Câu trả lời hội thoại thông thường khi mode=CHAT."
-    )
-
-    single_agent: bool = Field(
-        default=False,
-        description=(
-            "True chỉ khi toàn bộ yêu cầu có thể được xử lý bởi một Agent "
-            "đã đăng ký. False nếu cần nhiều Agent, có phần chưa được hỗ trợ "
-            "hoặc chưa chắc chắn. False nếu mode khác AGENT."
-        ),
+        description="Câu trả lời cho CHAT hoặc câu hỏi bổ sung cho CLARIFY; rỗng trong các mode khác."
     )
 
 
@@ -86,252 +115,403 @@ supervisor_llm = llm.with_structured_output(
 
 # 4. Đăng ký các Agent
 AGENT_GRAPHS = {
-    "user_agent": user_agent,
-    "customer_agent": customer_agent,
-    "product_agent": product_agent,
-    # "cart_agent": cart_agent,
-    "branch_agent": branch_agent,
-    # "inventory_agent": inventory_agent,
-    # "promotion_agent": promotion_agent,
-    # "order_agent": order_agent,
+    "information_agent": information_agent,
+    "profile_agent": profile_agent,
+    "consulting_agent": consulting_agent,
+    # "shopping_agent": shopping_agent,
     # "payment_agent": payment_agent,
-    "warranty_agent": warranty_agent,
 }
+
+AGENT_LABELS = {
+    "information_agent": "Thông tin tra cứu",
+    "profile_agent": "Cập nhật thông tin cá nhân",
+    "consulting_agent": "Tư vấn sản phẩm",
+}
+
+# Chỉ những Graph đã biết là read-only được tham gia fan-out.
+# Không dựa duy nhất vào phân loại independent_read_only của LLM.
+READ_ONLY_AGENTS = frozenset({"information_agent", "consulting_agent"})
 
 
 # 5. Initialize Node
+
 def initialize_node(state: MultiAgentState):
     return {
         "next_agent": "",
         "task": "",
+        "required_agents": [],
+        "agent_tasks": {},
         "visited_agents": [],
+        "agent_results": {},
+        "agent_start_index": 0,
         "single_agent": False,
+        "unsupported": [],
+        "independent_read_only": False,
+        "parallel_results": {},
+        "failed_agents": [],
     }
 
 
-# Hàm kết thúc điều phối: giữ nguyên phản hồi thực tế của Agent.
 def finish_response(response: str, reason: str):
     print("[SUPERVISOR] FINISH", reason)
     return {
         "next_agent": "FINISH",
         "task": "",
-        "messages": [
-            AIMessage(
-                name="supervisor",
-                content=response,
-            )
-        ],
+        "messages": [AIMessage(name="supervisor", content=response)],
     }
 
 
 # 6. Supervisor Node
+
+def collect_agent_response(state: MultiAgentState, agent_name: str):
+    # Dùng cho luồng một Agent (giữ nguyên subgraph và HITL).
+    for msg in reversed(state["messages"][state["agent_start_index"]:]):
+        if (
+            isinstance(msg, AIMessage)
+            and msg.name == agent_name
+            and not msg.tool_calls
+            and isinstance(msg.content, str)
+            and msg.content.strip()
+        ):
+            return msg.content.strip()
+    return None
+
+
+def combine_results(required_agents, results, unsupported):
+    parts = []
+    for name in required_agents:
+        content = results.get(name, "Chưa nhận được phản hồi từ Agent.")
+        if len(required_agents) == 1:
+            parts.append(content)
+        else:
+            parts.append(f"**{AGENT_LABELS.get(name, name)}**\n\n{content}")
+    if unsupported:
+        parts.append("Một số yêu cầu chưa được hỗ trợ:\n" + "\n".join(
+            f"- {item}" for item in unsupported
+        ))
+    return "\n\n".join(parts) or "Chưa có kết quả xử lý."
+
+
 async def supervisor_node(state: MultiAgentState):
-    messages = state["messages"]
-    visited_agents = state.get("visited_agents", [])
-    single_agent = state.get("single_agent", False)
+    required_agents = state.get("required_agents", [])
+    results = dict(state.get("agent_results", {}))
+    unsupported = state.get("unsupported", [])
 
-    # 6.1. Danh sách Agent đã đăng ký
+    # 6.1. Chỉ quay lại đây sau khi một Agent chạy theo luồng đơn.
+    # Kế hoạch nhiều Agent đi qua parallel_agent -> aggregate.
+    if required_agents:
+        current_agent = state.get("next_agent", "")
+        if len(required_agents) != 1 or current_agent not in required_agents:
+            return finish_response("Không thể tiếp tục kế hoạch hiện tại.", "INVALID_STATE")
+
+        response = collect_agent_response(state, current_agent)
+        if response is None:
+            results[current_agent] = "Chưa nhận được phản hồi từ Agent."
+            failed_agents = [current_agent]
+        else:
+            results[current_agent] = response
+            failed_agents = []
+
+        return {
+            "visited_agents": [current_agent],
+            "agent_results": results,
+            "failed_agents": failed_agents,
+            **finish_response(
+                combine_results(required_agents, results, unsupported),
+                "SINGLE_AGENT" if not failed_agents else "SINGLE_AGENT_NO_RESPONSE",
+            ),
+        }
+
+    # 6.2. Lượt đầu tiên: lập kế hoạch bằng LLM.
     registered_agents = {
-        name: AGENT_DESCRIPTIONS[name]
-        for name in AGENT_GRAPHS
+        name: AGENT_DESCRIPTIONS[name] for name in AGENT_GRAPHS
     }
-
-    # 6.2. Danh sách Agent chưa thực thi trong lượt hiện tại
-    available_agents = {
-        name: description
-        for name, description in registered_agents.items()
-        if name not in visited_agents
-    }
-
-    # 6.3. Lấy lịch sử hội thoại và kết quả Agent
-    history = []
-    results = {}
-
-    for msg in messages:
-        if isinstance(msg, HumanMessage):
-            history.append(msg)
-            results.clear()
-
-        elif isinstance(msg, AIMessage) and not msg.tool_calls:
-            if msg.name == "supervisor":
-                history.append(msg)
-
-            elif msg.name in visited_agents:
-                if isinstance(msg.content, str) and msg.content.strip():
-                    results[msg.name] = msg.content
-
-    agent_response = "\n\n".join(results.values())
-
-    # 6.4. Kết thúc sớm nếu chỉ cần một Agent và đã có phản hồi.
-    # Không gọi Supervisor LLM lần thứ hai.
-    if (
-        single_agent
-        and len(visited_agents) == 1
-        and visited_agents[0] in results
-    ):
-        return finish_response(agent_response, "SINGLE_AGENT")
-
-    # 6.5. Không còn Agent khả dụng.
-    if visited_agents and not available_agents:
-        return finish_response(
-            agent_response or "Agent chưa có phản hồi.",
-            "NO_REMAINING_AGENTS",
-        )
-
-    # 6.6. Xây dựng Supervisor Prompt
-    prompt = (
-        SUPERVISOR_PROMPT
-        + "\n\n# QUY TẮC BỔ SUNG CHO STRUCTURED OUTPUT\n"
-        + "- single_agent=True chỉ khi một Agent đã đăng ký có thể xử lý "
-        "toàn bộ yêu cầu hiện tại.\n"
-        + "- Nếu single_agent=True, task phải bao gồm mọi yêu cầu thuộc "
-        "Agent đó, không chỉ một phần yêu cầu.\n"
-        + "- Nhiều Tool thuộc cùng một Agent vẫn là yêu cầu một Agent.\n"
-        + "- Ví dụ: tìm kiếm và so sánh sản phẩm thuộc product_agent: True.\n"
-        + "- Ví dụ: xem tài khoản và địa chỉ nhận hàng: False.\n"
-        + "- Nếu có nghiệp vụ thuộc Agent khác, chưa được hỗ trợ hoặc "
-        "chưa chắc chắn, single_agent=False.\n"
-        + "- Nếu mode khác AGENT hoặc đã có Agent thực thi, "
-        "single_agent=False.\n"
-        + "- Không chọn lại Agent đã thực thi. Nếu không còn nghiệp vụ "
-        "cần điều phối, chọn FINISH.\n"
-        + "\n# RUNTIME INFORMATION"
-        + "\nAgent đã đăng ký: " + str(registered_agents)
-        + "\nAgent khả dụng: " + str(available_agents)
-        + "\nAgent đã thực thi: " + str(visited_agents)
+    history = [
+        msg for msg in state["messages"]
+        if isinstance(msg, HumanMessage)
+        or (isinstance(msg, AIMessage) and msg.name == "supervisor" and not msg.tool_calls)
+    ]
+    prompt = SUPERVISOR_PROMPT + "\n\n# RUNTIME INFORMATION\n" + json.dumps(
+        registered_agents, ensure_ascii=False
     )
-
-    # 6.7. Gọi Supervisor LLM và đo thời gian
     started_at = perf_counter()
-
     decision = await supervisor_llm.ainvoke([
         SystemMessage(content=prompt),
         *history[-8:],
-        *[
-            AIMessage(name=name, content=result)
-            for name, result in results.items()
-        ],
     ])
+    print("[SUPERVISOR] DECISION", decision.mode,
+          f"elapsed={perf_counter() - started_at:.2f}s")
 
-    print(
-        "[SUPERVISOR] DECISION",
-        decision.mode,
-        decision.next_agent,
-        f"single_agent={decision.single_agent}",
-        f"elapsed={perf_counter() - started_at:.2f}s",
+    # 6.3. Các mode không thực thi nghiệp vụ.
+    if decision.mode == "CHAT":
+        return finish_response(decision.response.strip() or "Tôi có thể hỗ trợ gì cho bạn?", "CHAT")
+    if decision.mode == "CAPABILITIES":
+        capabilities = "\n".join(f"- {description}" for description in registered_agents.values())
+        return finish_response("Tôi là trợ lý ảo của hệ thống bán lẻ công nghệ.\n\n" + capabilities, "CAPABILITIES")
+    if decision.mode == "UNSUPPORTED":
+        return finish_response("Chức năng này hiện chưa được hỗ trợ.", "UNSUPPORTED")
+    if decision.mode == "CLARIFY":
+        return finish_response(decision.response.strip() or "Bạn vui lòng mô tả rõ hơn yêu cầu.", "CLARIFY")
+
+    # 6.4. Kiểm tra kế hoạch trước khi thực thi.
+    if decision.mode != "AGENT" or not decision.tasks:
+        return finish_response("Bạn vui lòng mô tả rõ hơn yêu cầu.", "INVALID_PLAN")
+
+    required_agents = []
+    agent_tasks = {}
+    for item in decision.tasks:
+        name = item.agent
+        task = item.task.strip()
+        if name not in registered_agents or not task:
+            return finish_response("Chưa xác định được kế hoạch xử lý phù hợp. Bạn vui lòng nêu rõ yêu cầu.", "INVALID_PLAN")
+        if name in agent_tasks:
+            # Gộp nhiệm vụ cùng Agent thay vì chạy lại Agent.
+            agent_tasks[name] += "\n" + task
+        else:
+            required_agents.append(name)
+            agent_tasks[name] = task
+
+    # Chưa tự động thực thi chuỗi nhiều Agent có ghi dữ liệu hoặc phụ thuộc.
+    # Cần workflow riêng để kiểm tra kết quả từng bước và xác nhận.
+    independent_read_only = (
+        decision.independent_read_only
+        and all(name in READ_ONLY_AGENTS for name in required_agents)
     )
-
-    # 6.8. Điều phối sang Agent nếu quyết định hợp lệ
-    if (
-        decision.mode == "AGENT"
-        and decision.next_agent in available_agents
-        and decision.task.strip()
-    ):
-        print("[SUPERVISOR] AGENT", decision.next_agent)
-
-        return {
-            "next_agent": decision.next_agent,
-            "task": decision.task,
-            "single_agent": (
-                decision.single_agent if not visited_agents else False
-            ),
-            "visited_agents": [
-                *visited_agents,
-                decision.next_agent,
-            ],
-        }
-
-    # 6.9. Nếu Supervisor chọn lại Agent đã chạy, không thực thi lại.
-    if (
-        decision.mode == "AGENT"
-        and decision.next_agent in visited_agents
-    ):
-        print("[SUPERVISOR] SKIP VISITED AGENT:", decision.next_agent)
-
-    # Nếu đã có kết quả Agent, giữ nguyên phản hồi.
-    if visited_agents:
-        response = agent_response or "Agent chưa có phản hồi."
-
-    # 6.10. Giới thiệu chức năng thực tế của hệ thống
-    elif decision.mode == "CAPABILITIES":
-        capabilities = "\n".join(
-            f"- {description}"
-            for description in registered_agents.values()
+    if len(required_agents) > 1 and not independent_read_only:
+        return finish_response(
+            "Yêu cầu này gồm nhiều thao tác có thể phụ thuộc nhau hoặc thay đổi dữ liệu. "
+            "Bạn vui lòng thực hiện từng yêu cầu riêng để tôi xử lý chính xác.",
+            "DEPENDENT_OR_WRITE_PLAN",
         )
 
-        if capabilities:
-            response = (
-                "Tôi là trợ lý ảo của hệ thống bán lẻ công nghệ.\n\n"
-                "Hiện tại, tôi hỗ trợ các chức năng sau:\n"
-                f"{capabilities}"
-            )
-        else:
-            response = (
-                "Tôi là trợ lý ảo của hệ thống bán lẻ công nghệ. "
-                "Hiện tại chưa có chức năng nghiệp vụ nào khả dụng."
-            )
+    print("[SUPERVISOR] PLAN", required_agents)
+    print("[SUPERVISOR] TASKS", list(agent_tasks))
 
-    # 6.11. Hội thoại thông thường
-    elif decision.mode == "CHAT":
-        response = decision.response.strip() or "Tôi có thể hỗ trợ gì cho bạn?"
+    # Một Agent vẫn dùng subgraph trực tiếp, để không thay đổi HITL.
+    # Nhiều Agent đọc độc lập chuyển sang fan-out bằng Send.
+    is_parallel = len(required_agents) > 1
+    next_agent = "PARALLEL" if is_parallel else required_agents[0]
+    print("[SUPERVISOR] EXECUTION", "PARALLEL" if is_parallel else "SINGLE")
 
-    # 6.12. Nghiệp vụ chưa được hỗ trợ
-    elif decision.mode == "UNSUPPORTED":
-        response = "Chức năng này hiện chưa được hỗ trợ."
-
-    # 6.13. Supervisor lựa chọn Agent chưa được đăng ký
-    elif (
-        decision.mode == "AGENT"
-        and decision.next_agent not in registered_agents
-    ):
-        print("[SUPERVISOR] UNAVAILABLE AGENT:", decision.next_agent)
-        response = "Chức năng này hiện chưa được hỗ trợ."
-
-    # 6.14. Yêu cầu chưa rõ hoặc quyết định không hợp lệ
-    else:
-        response = "Bạn vui lòng mô tả rõ hơn yêu cầu."
-
-    # 6.15. Trả về kết quả
-    return finish_response(response, decision.mode)
+    return {
+        "required_agents": required_agents,
+        "agent_tasks": agent_tasks,
+        "visited_agents": [],
+        "agent_results": {},
+        "failed_agents": [],
+        "single_agent": not is_parallel,
+        "independent_read_only": independent_read_only,
+        "unsupported": decision.unsupported,
+        "next_agent": next_agent,
+        "task": "" if is_parallel else agent_tasks[next_agent],
+        "agent_start_index": len(state["messages"]),
+    }
 
 
-# 7. Router
+# 7. Router - Fan-out bằng Send
+
 def route_after_supervisor(state: MultiAgentState):
-    next_agent = state["next_agent"]
+    next_agent = state.get("next_agent", "")
+
+    if next_agent == "PARALLEL":
+        if not state.get("independent_read_only", False) or not set(
+            state["required_agents"]
+        ).issubset(READ_ONLY_AGENTS):
+            raise ValueError("Parallel execution requires independent read-only tasks.")
+
+        # Chỉ lấy lịch sử hội thoại công khai trước yêu cầu mới nhất.
+        # Không gửi ToolMessage hoặc kết quả trung gian từ Agent khác.
+        history = [
+            msg for msg in state["messages"]
+            if isinstance(msg, HumanMessage)
+            or (
+                isinstance(msg, AIMessage)
+                and msg.name == "supervisor"
+                and not msg.tool_calls
+            )
+        ]
+        last_human = next(
+            (i for i in range(len(history) - 1, -1, -1)
+             if isinstance(history[i], HumanMessage)),
+            len(history),
+        )
+        previous_history = history[:last_human][-8:]
+        sends = []
+        for name in state["required_agents"]:
+            task = state["agent_tasks"][name]
+            # Mỗi Agent có messages và task riêng.
+            # Đưa task vào HumanMessage để cả graph con chưa dùng state.task
+            # vẫn đọc được đúng nhiệm vụ hiện tại.
+            messages = [
+                *deepcopy(previous_history),
+                HumanMessage(content=(
+                    "Chỉ tra cứu dữ liệu, không thực hiện thao tác thay đổi.\n"
+                    "Nhiệm vụ hiện tại: " + task
+                )),
+            ]
+            sends.append(Send("parallel_agent", {
+                "agent_name": name,
+                "task": task,
+                "messages": messages,
+            }))
+
+        print("[SUPERVISOR] FAN_OUT", state["required_agents"])
+        return sends
 
     if next_agent in AGENT_GRAPHS:
         return next_agent
-
     return END
 
 
-# 8. Xây dựng Graph
-builder = StateGraph(
-    MultiAgentState,
-    context_schema=AgentRuntimeContext,
-)
+# 8. Parallel Agent Worker
 
+async def parallel_agent_node(
+    state: ParallelAgentInput,
+    config: RunnableConfig,
+    runtime: Runtime[AgentRuntimeContext],
+):
+    name = state["agent_name"]
+    if name not in READ_ONLY_AGENTS:
+        raise ValueError("Agent is not allowed in read-only parallel execution.")
+    started_at = perf_counter()
+    print(f"[PARALLEL] START {name}")
+
+    try:
+        # Send lập lịch nhiều worker trong cùng superstep.
+        # LangGraph truyền config/checkpoint theo từng task riêng biệt.
+        output = await AGENT_GRAPHS[name].ainvoke(
+            {"messages": state["messages"], "task": state["task"]},
+            config=config,
+            context=runtime.context,
+        )
+
+        # Không thu kết quả từ lịch sử đầu vào.
+        new_messages = output.get("messages", [])[len(state["messages"]):]
+        tool_messages = [m for m in new_messages if isinstance(m, ToolMessage)]
+        final_message = next((
+            msg for msg in reversed(new_messages)
+            if isinstance(msg, AIMessage)
+            and not msg.tool_calls
+            and isinstance(msg.content, str)
+            and msg.content.strip()
+        ), None)
+
+        # Kiểm tra có kết quả Tool (không chỉ có tên Agent đã chạy).
+        # Đây không phải xác minh nội dung nghiệp vụ của mọi loại Tool.
+        def successful_tool_message(msg: ToolMessage):
+            if getattr(msg, "status", None) == "error":
+                return False
+            if isinstance(msg.content, str):
+                try:
+                    data = json.loads(msg.content)
+                except ValueError:
+                    return False
+                return isinstance(data, dict) and data.get("success") is True
+            return False
+
+        successful_count = sum(successful_tool_message(msg) for msg in tool_messages)
+        verified = (
+            final_message is not None
+            and bool(tool_messages)
+            and successful_count == len(tool_messages)
+        )
+        if final_message is None:
+            content = "Chưa nhận được phản hồi từ Agent."
+        elif not tool_messages:
+            # Không trình bày dữ liệu do LLM tự sinh như dữ liệu đã tra cứu.
+            content = "Agent chưa gọi Tool để xác minh thông tin. Vui lòng thử lại hoặc cung cấp thêm thông tin cần tra cứu."
+        else:
+            content = final_message.content.strip()
+            if not verified:
+                notice = (
+                    "Một số truy vấn chưa thành công hoặc chưa được xác minh."
+                    if successful_count else "Chưa tra cứu thành công."
+                )
+                content = notice + "\n\n" + content
+
+        result: ParallelAgentResult = {
+            "agent": name,
+            "content": content,
+            "verified": verified,
+        }
+        print(f"[PARALLEL] DONE {name} tools={len(tool_messages)} "
+              f"verified={verified} elapsed={perf_counter() - started_at:.2f}s")
+
+    except GraphBubbleUp:
+        # Tuyệt đối không nuốt interrupt/resume của LangGraph.
+        raise
+    except Exception as exc:
+        # Lỗi một Agent không làm mất kết quả từ Agent còn lại.
+        # Chỉ log loại lỗi, tránh in token hoặc dữ liệu nhạy cảm.
+        print(f"[PARALLEL] ERROR {name} {type(exc).__name__}")
+        result = {
+            "agent": name,
+            "content": "Không thể hoàn thành tra cứu từ Agent này.",
+            "verified": False,
+        }
+
+    # Worker chỉ ghi kết quả của chính nó vào channel có reducer.
+    return {"parallel_results": {name: result}}
+
+
+# 9. Aggregate - Fan-in
+
+def aggregate_node(state: MultiAgentState):
+    required = state["required_agents"]
+    parallel_results = state.get("parallel_results", {})
+    results = {}
+    failed_agents = []
+    visited_agents = []
+
+    for name in required:
+        result = parallel_results.get(name)
+        if result is None:
+            results[name] = "Chưa nhận được kết quả tra cứu."
+            failed_agents.append(name)
+            continue
+        visited_agents.append(name)
+        results[name] = result["content"]
+        if not result["verified"]:
+            failed_agents.append(name)
+
+    print("[SUPERVISOR] VISITED", visited_agents)
+    print("[SUPERVISOR] FAILED_OR_UNVERIFIED", failed_agents)
+    return {
+        "visited_agents": visited_agents,
+        "failed_agents": failed_agents,
+        "agent_results": results,
+        **finish_response(
+            combine_results(required, results, state.get("unsupported", [])),
+            "PARALLEL_PARTIAL" if failed_agents else "PARALLEL_COMPLETED",
+        ),
+    }
+
+
+# 10. Xây dựng Graph
+builder = StateGraph(MultiAgentState, context_schema=AgentRuntimeContext)
 builder.add_node("initialize", initialize_node)
 builder.add_node("supervisor", supervisor_node)
+builder.add_node("parallel_agent", parallel_agent_node)
+builder.add_node("aggregate", aggregate_node)
 
+# Giữ các subgraph trực tiếp cho yêu cầu một Agent (kể cả HITL).
 for name, graph in AGENT_GRAPHS.items():
     builder.add_node(name, graph)
     builder.add_edge(name, "supervisor")
 
 builder.add_edge(START, "initialize")
 builder.add_edge("initialize", "supervisor")
-
 builder.add_conditional_edges(
     "supervisor",
     route_after_supervisor,
-    {**{name: name for name in AGENT_GRAPHS}, END: END},
+    {**{name: name for name in AGENT_GRAPHS},
+     "parallel_agent": "parallel_agent", END: END},
 )
+# Các worker cùng superstep hoàn thành trước khi aggregate chạy.
+builder.add_edge("parallel_agent", "aggregate")
+builder.add_edge("aggregate", END)
 
 
-# 9. Checkpointer và Compile
-checkpointer = MongoDBSaver(
-    mongo_client,
-    db_name="multi_agent_service",
-)
-
+# 11. Checkpointer và Compile
+checkpointer = MongoDBSaver(mongo_client, db_name="multi_agent_service")
 multi_agent = builder.compile(checkpointer=checkpointer)
