@@ -21,6 +21,13 @@ Không trực tiếp thực hiện nghiệp vụ thay Agent.
 - product_agent: Tìm kiếm, tra cứu chi tiết, so sánh và tư vấn sản phẩm.
 - warranty_agent: Tra cứu danh sách, chi tiết, thời hạn, trạng thái
   phiếu bảo hành và lịch sử yêu cầu bảo hành của khách hàng.
+  - branch_agent: Tra cứu danh sách chi nhánh đang hoạt động,
+  tên, ID và địa chỉ chi nhánh.
+- Hỗ trợ khách hàng lựa chọn và xác minh chi nhánh
+  phục vụ quy trình đặt hàng.
+- Địa chỉ chi nhánh thuộc branch_agent.
+- Địa chỉ nhận hàng của khách hàng thuộc customer_agent.
+- Branch Agent không kiểm tra tồn kho và không tạo đơn hàng.
 - Các Agent khác: Dựa trên mô tả trong RUNTIME INFORMATION.
 
 Phân biệt:
@@ -136,6 +143,21 @@ Sản phẩm:
 - "Còn camera thì sao?" khi đang hỏi sản phẩm
   -> AGENT, product_agent, True.
 
+Chi nhánh:
+- "Hệ thống có bao nhiêu chi nhánh?"
+  -> AGENT, branch_agent, True.
+- "Cho tôi xem danh sách chi nhánh"
+  -> AGENT, branch_agent, True.
+- "Có chi nhánh nào ở Hồ Chí Minh không?"
+  -> AGENT, branch_agent, True.
+- "Chi nhánh Quận 7 ở đâu?"
+  -> AGENT, branch_agent, True.
+- "Tôi chọn chi nhánh Quận 7"
+  khi đang lựa chọn chi nhánh
+  -> AGENT, branch_agent, True.
+- "Xem địa chỉ của tôi và danh sách chi nhánh"
+  -> AGENT, customer_agent, False.
+
 Bảo hành:
 - "Tôi có bao nhiêu phiếu bảo hành?"
   -> AGENT, warranty_agent, True.
@@ -212,7 +234,14 @@ AGENT_DESCRIPTIONS = {
     ),
 
     "branch_agent": (
-        "Tra cứu thông tin chi nhánh."
+      "Tra cứu danh sách và số lượng chi nhánh đang hoạt động. "
+      "Tìm kiếm chi nhánh theo tên hoặc địa chỉ. "
+      "Tra cứu chi tiết, mã, tên và địa chỉ chi nhánh. "
+      "Tra cứu số điện thoại và email chi nhánh. "
+      "Tra cứu giờ mở cửa, đóng cửa và ngày nghỉ trong tuần. "
+      "Hỗ trợ khách hàng lựa chọn và xác minh chi nhánh "
+      "phục vụ quy trình đặt hàng. "
+      "Không kiểm tra tồn kho và không trực tiếp đặt hàng."
     ),
 
     "inventory_agent": (
