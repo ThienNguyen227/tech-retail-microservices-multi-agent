@@ -22,6 +22,7 @@ from .supervisor_prompt import SUPERVISOR_PROMPT, AGENT_DESCRIPTIONS
 from .information_agent.information_agent_graph import information_agent
 from .profile_agent.profile_agent_graph import profile_agent
 from .consulting_agent.consulting_agent_graph import consulting_agent
+from .shopping_agent.shopping_agent_graph import shopping_agent
 
 load_dotenv()
 
@@ -118,7 +119,7 @@ AGENT_GRAPHS = {
     "information_agent": information_agent,
     "profile_agent": profile_agent,
     "consulting_agent": consulting_agent,
-    # "shopping_agent": shopping_agent,
+    "shopping_agent": shopping_agent,
     # "payment_agent": payment_agent,
 }
 
@@ -126,6 +127,7 @@ AGENT_LABELS = {
     "information_agent": "Thông tin tra cứu",
     "profile_agent": "Cập nhật thông tin cá nhân",
     "consulting_agent": "Tư vấn sản phẩm",
+    "shopping_agent": "Mua sắm sản phẩm",
 }
 
 # Chỉ những Graph đã biết là read-only được tham gia fan-out.

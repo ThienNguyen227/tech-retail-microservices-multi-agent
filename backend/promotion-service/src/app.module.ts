@@ -18,6 +18,9 @@ import { PublishPromotionModule } from './admin_session/publish_promotion/publis
 import { CancelPromotionModule } from './admin_session/cancel_promotion/cancel_promotion.module';
 import { PromotionSchedulerModule } from './admin_session/scheduler/promotion_scheduler.module';
 
+// MULTI-AGENT
+import { MultiAgentCouponModule } from './customer_session/multi_agent/coupon/coupon.module';
+
 @Module({
   imports: [
     ScheduleModule.forRoot(),
@@ -39,7 +42,7 @@ import { PromotionSchedulerModule } from './admin_session/scheduler/promotion_sc
     PublishPromotionModule,
     CancelPromotionModule,
     PromotionSchedulerModule,
-    
+    MultiAgentCouponModule,
   ],
 
   controllers: [],

@@ -1,6 +1,7 @@
 import os
 import httpx
 from dotenv import load_dotenv
+import math
 
 load_dotenv()
 
@@ -173,4 +174,92 @@ async def compare_products(
     return await _get(
         "compare-product", access_token, params, validate,
         "Lấy thông tin so sánh sản phẩm thành công.",
+    )
+
+# ==================== 4. GET PRODUCT VARIANTS ====================
+async def get_product_variants(
+    product_names: list[str],
+    access_token: str,
+):
+    # 1. BUILD QUERY PARAMETERS
+    params = [
+        ("productName", name)
+        for name in product_names
+    ]
+
+    # 2. VALIDATE RESPONSE
+    def validate(data):
+        if not isinstance(data, dict):
+            return False
+
+        products = data.get("products")
+        not_found = data.get("notFoundProductNames")
+        requested_count = data.get("requestedCount")
+        found_count = data.get("foundCount")
+
+        if (
+            not isinstance(products, list)
+            or not isinstance(not_found, list)
+            or type(requested_count) is not int
+            or type(found_count) is not int
+            or found_count != len(products)
+            or requested_count != found_count + len(not_found)
+            or not 1 <= requested_count <= len(product_names)
+        ):
+            return False
+
+        if not all(
+            isinstance(name, str) and name.strip()
+            for name in not_found
+        ):
+            return False
+
+        for product in products:
+            if not isinstance(product, dict):
+                return False
+
+            if (
+                not isinstance(product.get("productName"), str)
+                or not product["productName"].strip()
+                or not isinstance(product.get("variants"), list)
+            ):
+                return False
+
+            for variant in product["variants"]:
+                if not isinstance(variant, dict):
+                    return False
+
+                sku = variant.get("sku")
+                color = variant.get("color")
+                price = variant.get("price")
+                image_url = variant.get("imageUrl")
+
+                if (
+                    not isinstance(sku, str)
+                    or not sku.strip()
+                    or not isinstance(color, str)
+                    or not color.strip()
+                    or type(price) not in (int, float)
+                    or not math.isfinite(price)
+                    or price < 0
+                    or not isinstance(image_url, str)
+                ):
+                    return False
+
+                # Optional variant attributes
+                for field in ("storage", "ram", "ssd"):
+                    if field in variant and not isinstance(
+                        variant[field], str
+                    ):
+                        return False
+
+        return True
+
+    # 3. CALL API
+    return await _get(
+        "product-variants",
+        access_token,
+        params,
+        validate,
+        "Lấy danh sách biến thể sản phẩm thành công.",
     )

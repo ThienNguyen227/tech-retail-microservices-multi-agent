@@ -5,6 +5,7 @@ from ..product_service.customer_session import (
     get_product_detail as get_product_detail_api,
     search_product as search_product_api,
     compare_products as compare_products_api,
+    get_product_variants as get_product_variants_api,
 )
 
 
@@ -363,4 +364,111 @@ async def compare_products(
         product_names=product_names, access_token=access_token, criteria=criteria,
     )
     print("[PRODUCT TOOL] COMPARE", "SUCCESS" if result["success"] else result["status_code"])
+    return result
+
+# ==================== 4. GET PRODUCT VARIANTS TOOL ====================
+@tool
+async def get_product_variants(
+    runtime: ToolRuntime[dict[str, str]],
+    product_names: list[str],
+):
+    """
+    Tra cứu danh sách biến thể của một hoặc nhiều sản phẩm
+    phục vụ nghiệp vụ đặt hàng.
+
+    WHEN TO USE:
+    - Khi cần xác định SKU và phiên bản sản phẩm.
+    - Khi cần xác định màu sắc, dung lượng, RAM hoặc SSD.
+    - Khi cần lấy thông tin sản phẩm phục vụ đặt hàng.
+    - Khi cần tra cứu biến thể của nhiều sản phẩm cùng lúc.
+
+    PARAMETERS:
+    - product_names: Danh sách tên đầy đủ và chính xác
+      của các sản phẩm cần tra cứu.
+    - Tối thiểu 1 và tối đa 20 sản phẩm.
+    - Không phân biệt chữ hoa và chữ thường.
+    - Nếu chưa biết tên chính xác, sử dụng search_product trước.
+
+    RETURNS:
+    - requestedCount: Số sản phẩm yêu cầu.
+    - foundCount: Số sản phẩm tìm thấy.
+    - notFoundProductNames: Danh sách sản phẩm không tìm thấy.
+    - products: Danh sách sản phẩm và các biến thể.
+
+    VARIANT INFORMATION:
+    - sku: Mã định danh biến thể.
+    - storage: Dung lượng điện thoại hoặc máy tính bảng.
+    - ram: Dung lượng RAM của laptop.
+    - ssd: Dung lượng SSD của laptop.
+    - color: Màu sắc.
+    - price: Giá bán gốc.
+    - imageUrl: Hình ảnh đại diện.
+
+    RESTRICTIONS:
+    - Không tự tạo SKU hoặc thông tin biến thể.
+    - Không tự lựa chọn biến thể khi khách hàng chưa xác định.
+    - Không sử dụng giá gốc thay cho giá thanh toán cuối cùng.
+    - Không sử dụng để kiểm tra tồn kho hoặc khuyến mãi.
+    - Không yêu cầu xác nhận vì đây là thao tác chỉ đọc.
+    - Không gọi lại với cùng tham số khi đã có đủ dữ liệu.
+    - Không tự động gọi lại liên tục khi Service gặp lỗi.
+    """
+
+    # 1. VALIDATE AUTHENTICATION
+    access_token, error = _get_access_token(runtime)
+
+    if error is not None:
+        return error
+
+    # 2. VALIDATE PRODUCT NAMES
+    if (
+        not isinstance(product_names, list)
+        or not 1 <= len(product_names) <= 20
+    ):
+        return _error_response(
+            "Cần từ 1 đến 20 sản phẩm để tra cứu biến thể.",
+            400,
+        )
+
+    if not all(
+        isinstance(name, str)
+        and 1 <= len(name.strip()) <= 200
+        for name in product_names
+    ):
+        return _error_response(
+            "Tên sản phẩm phải từ 1 đến 200 ký tự.",
+            400,
+        )
+
+    # 3. NORMALIZE PRODUCT NAMES
+    unique_names = {}
+
+    for name in product_names:
+        name = name.strip()
+        unique_names.setdefault(name.casefold(), name)
+
+    product_names = list(unique_names.values())
+
+    # 4. CALL API
+    print("[PRODUCT TOOL] GET product variants")
+
+    result = await get_product_variants_api(
+        product_names=product_names,
+        access_token=access_token,
+    )
+
+    # 5. HANDLE API ERROR
+    if result["success"] is not True:
+        print(
+            "[PRODUCT TOOL] GET VARIANTS FAILED:",
+            result.get("status_code"),
+        )
+
+        print("[MESSAGE]", result.get("message"))
+
+        return result
+
+    # 6. RETURN RESPONSE
+    print("[PRODUCT TOOL] GET VARIANTS SUCCESS")
+
     return result
