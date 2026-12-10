@@ -532,11 +532,12 @@ export class CalculateFinalPriceService {
       // Direct discounts: POST
       this.postApiData<unknown>(
         directDiscountUrl,
-        {
-          skus: uniqueSkus,
-        },
+        { skus: uniqueSkus },
         'Promotion-Service Direct Discount',
-      ),
+      ).catch(() => {
+        console.warn('[PROMOTION] Không thể kết nối Promotion Service');
+        return [];
+      }),
 
       // Coupons: GET, chỉ gọi khi có couponId
       couponPromise,

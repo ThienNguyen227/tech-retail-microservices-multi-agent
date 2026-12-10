@@ -31,6 +31,7 @@ import { DashboardAdminModule } from './admin_session/dashboard/dashboard.module
 import { GetProductDetailModule } from './customer_session/multi-agent/get_product_detail/get_product_detail.module';
 import { CompareProductModule } from './customer_session/multi-agent/compare_product/compare_product.module';
 import { SearchProductMultiAgentModule } from './customer_session/multi-agent/search_product/search_product.module';
+import { GetProductVariantsModule } from './customer_session/multi-agent/get_product_variants/get_product_variants.module';
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -79,7 +80,7 @@ import { SearchProductMultiAgentModule } from './customer_session/multi-agent/se
     GetProductDetailModule,
     CompareProductModule,
     SearchProductMultiAgentModule,
-
+    GetProductVariantsModule,
   ],
 })
 export class AppModule {}

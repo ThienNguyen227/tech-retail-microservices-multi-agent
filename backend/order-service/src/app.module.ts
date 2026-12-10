@@ -20,6 +20,9 @@ import { DashboardAdminModule } from './admin_session/dashboard/dashboard.module
 import { CalculateFinalPriceModule } from './ai_session/calculate_final_price/calculate_final_price.module';
 import { SearchOrderModule } from './ai_session/search_order/search_order.module';
 
+// MULTI-AGENT
+import { MultiAgentCreateOrderModule } from './customer_session/multi_agent/create_order/create_order.module';
+
 @Module({
   imports: [
     // Scheduler
@@ -48,7 +51,10 @@ import { SearchOrderModule } from './ai_session/search_order/search_order.module
 
     // AI-SESSION
     CalculateFinalPriceModule,
-    SearchOrderModule
+    SearchOrderModule,
+
+    // MULTI-AGENT
+    MultiAgentCreateOrderModule,
 
   ],
 

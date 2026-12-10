@@ -27,5 +27,6 @@ import { CreateOrderService } from './create_order.service';
   ],
   controllers: [CreateOrderController],
   providers: [CreateOrderService],
+  exports: [CreateOrderService]
 })
 export class CreateOrderModule {}
