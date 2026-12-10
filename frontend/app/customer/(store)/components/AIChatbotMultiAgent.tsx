@@ -92,6 +92,7 @@ const primaryButton = "inline-flex items-center justify-center gap-2 rounded-xl 
 
 const approvalActionLabels: Record<string, string> = {
   create_order: "đặt hàng",
+  cancel_order: "hủy đơn hàng",
   update_account_information: "cập nhật thông tin tài khoản",
   update_customer_information: "cập nhật thông tin khách hàng",
   create_customer_address: "thêm địa chỉ",
@@ -101,6 +102,9 @@ const approvalActionLabels: Record<string, string> = {
 };
 
 const approvalFieldLabels: Record<string, string> = {
+  order_id: "ID đơn hàng",
+  order_code: "Mã đơn hàng",
+  order_total_amount: "Tổng giá trị đơn hàng",
   user_name: "Tên tài khoản mới",
   user_phone: "Số điện thoại mới",
   customer_full_name: "Họ và tên",
@@ -117,6 +121,7 @@ const approvalFieldLabels: Record<string, string> = {
 
 function formatApprovalValue(key: string, value: unknown): string {
   if (value === null || value === undefined) return "Chưa có thông tin";
+  if (key === "order_total_amount") return orderMoney(value);
 
   if (key === "customer_gender" && typeof value === "string") {
     const genders: Record<string, string> = { MALE: "Nam", FEMALE: "Nữ", OTHER: "Khác" };
@@ -190,6 +195,57 @@ function isRawOrderConfirmation(message: ConversationMessage): boolean {
   return ["fulfillmentType", "items", "paymentMethod", "totalAmount"].every((key) =>
     new RegExp(`^\\s*[-*]\\s+\\*{0,2}${key}\\*{0,2}\\s*:`, "m").test(raw)
   );
+}
+
+// Nhận diện đúng payload hủy đơn dạng Markdown thô, không ẩn các phản hồi tra cứu khác.
+function parseRawCancelConfirmation(message: ConversationMessage): Record<string, string> | null {
+  if (message.role !== "assistant") return null;
+  const lines = message.content.trim().split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const heading = (lines[0] ?? "").replace(/^[#*\s]+|[*\s]+$/g, "").trim();
+  if (/^(?:Bạn có xác nhận hủy đơn hàng(?:\s+[^?]+)? không\?|Xác nhận hủy đơn hàng)$/i.test(heading)) lines.shift();
+  const result: Record<string, string> = {};
+  for (const line of lines) {
+    const match = /^[-*]\s+(order_id|order_code|order_total_amount)\s*:\s*(.+)$/.exec(line.replace(/\*\*/g, ""));
+    if (!match || Object.prototype.hasOwnProperty.call(result, match[1])) return null;
+    result[match[1]] = match[2].trim().replace(/^`|`$/g, "");
+  }
+  if (Object.keys(result).length !== 3 || !/^\d+$/.test(result.order_id ?? "") || !result.order_code || orderNumber(result.order_total_amount) === null) return null;
+  return result;
+}
+
+function matchesCancelApproval(message: ConversationMessage, approvals: Approval[]): boolean {
+  const raw = parseRawCancelConfirmation(message);
+  if (!raw) return false;
+  return approvals.some((approval) => {
+    if (approval.action !== "cancel_order") return false;
+    const data = asRecord(approval.data);
+    return orderText(data.order_id) === raw.order_id && orderText(data.order_code) === raw.order_code
+      && orderNumber(data.order_total_amount) === orderNumber(raw.order_total_amount);
+  });
+}
+
+function CancelOrderConfirmation({ data }: { data: unknown }) {
+  const order = asRecord(data);
+  const code = orderText(order.order_code);
+  return <div className="space-y-3">
+    <div className="flex items-start gap-3 rounded-xl border border-red-100 bg-red-50/70 p-3">
+      <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white text-red-600 ring-1 ring-red-100"><AlertTriangle size={20} /></div>
+      <div className="min-w-0">
+        <p className="text-sm font-semibold text-slate-900">Bạn có muốn hủy đơn hàng này?</p>
+        <p className="mt-1 text-xs leading-5 text-slate-600">Kiểm tra mã đơn hàng và tổng giá trị trước khi xác nhận. Chọn giữ đơn hàng nếu bạn không muốn hủy.</p>
+      </div>
+    </div>
+    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <div className="flex items-center gap-2 border-b border-slate-100 bg-slate-50 px-3 py-2.5 text-xs font-semibold text-slate-800"><ShoppingBag size={16} className="text-slate-500" /> Thông tin đơn hàng</div>
+      <dl className="space-y-3 p-3">
+        <OrderInfoRow label="Mã đơn hàng" value={code} />
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-slate-100 pt-3">
+          <dt className="text-xs font-medium text-slate-600">Tổng giá trị đơn hàng</dt>
+          <dd className="text-lg font-bold tracking-tight text-slate-900 tabular-nums">{orderMoney(order.order_total_amount)}</dd>
+        </div>
+      </dl>
+    </div>
+  </div>;
 }
 
 function OrderInfoRow({ label, value }: { label: string; value: string }) {
@@ -474,6 +530,8 @@ function ChatPanel({ id, sessionUser, isOpen, onClose }: { id: string; sessionUs
   const canResolve = canInteract && Boolean(activeId) && approvalStatus === "WAITING_CONFIRMATION" && approvals.length > 0;
   const hasOrderApproval = approvals.some((approval) => approval.action === "create_order");
   const singleOrderApproval = approvals.length === 1 && hasOrderApproval;
+  const singleCancelApproval = approvals.length === 1 && approvals[0].action === "cancel_order";
+  const singleSpecialApproval = singleOrderApproval || singleCancelApproval;
 
   useEffect(() => {
     mounted.current = true;
@@ -766,7 +824,7 @@ function ChatPanel({ id, sessionUser, isOpen, onClose }: { id: string; sessionUs
     const conversationId = activeId;
     const content = approvals.map((item) => {
       const label = approvalActionLabels[item.action] ?? "thao tác";
-      const decision = selected[item.interrupt_id] ? "Xác nhận" : "Hủy";
+      const decision = selected[item.interrupt_id] ? "Xác nhận" : "Từ chối";
       return `${decision} ${label}`;
     }).join("\n");
     setPendingMessage(content); setMessageError("");
@@ -896,25 +954,30 @@ function ChatPanel({ id, sessionUser, isOpen, onClose }: { id: string; sessionUs
               <div className="space-y-5">
                 {visibleMessages.map((message, index) => {
                   // Thẻ HITL đang chờ xác nhận đã hiển thị toàn bộ thông tin cần thiết.
-                  if (hasOrderApproval && index === visibleMessages.length - 1 && isRawOrderConfirmation(message)) return null;
+                  if (index === visibleMessages.length - 1 && (
+                    (hasOrderApproval && isRawOrderConfirmation(message)) || matchesCancelApproval(message, approvals)
+                  )) return null;
                   return <MessageBubble key={message.id} message={message} />;
                 })}
                 {pendingMessage && <MessageBubble message={{ id: "pending", role: "user", content: pendingMessage, created_at: "" }} />}
                 {(operation === "send" || operation === "resume") && pendingMessage && <div className="flex items-start gap-2.5"><div className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-teal-100 text-teal-700"><Bot size={18} /></div><div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-slate-100 bg-white px-4 py-3 text-sm text-slate-500 shadow-sm"><LoaderCircle size={16} className="animate-spin text-teal-700" /> AI đang xử lý...</div></div>}
                 {activeId && loadedId === activeId && approvals.length > 0 && (
-                  <div className="ml-0 space-y-3 rounded-2xl border border-teal-200 bg-white p-4 shadow-sm sm:ml-10">
+                  <div className={`ml-0 space-y-3 rounded-2xl border bg-white p-4 shadow-sm sm:ml-10 ${singleCancelApproval ? "border-red-200" : "border-teal-200"}`}>
                     <div className="flex items-center gap-2.5">
-                      <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-teal-50 text-teal-700">{singleOrderApproval ? <ShoppingBag size={20} /> : <ShieldCheck size={20} />}</div>
+                      <div className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl ${singleCancelApproval ? "bg-red-50 text-red-600" : "bg-teal-50 text-teal-700"}`}>{singleCancelApproval ? <X size={20} /> : singleOrderApproval ? <ShoppingBag size={20} /> : <ShieldCheck size={20} />}</div>
                       <div className="min-w-0">
-                        <h3 className="text-sm font-semibold text-slate-900">{singleOrderApproval ? "Xác nhận đặt hàng" : "Xác nhận thao tác"}</h3>
+                        <h3 className="text-sm font-semibold text-slate-900">{singleOrderApproval ? "Xác nhận đặt hàng" : singleCancelApproval ? "Xác nhận hủy đơn hàng" : "Xác nhận thao tác"}</h3>
                         <p className="mt-0.5 text-xs text-slate-500">Vui lòng kiểm tra thông tin trước khi xác nhận.</p>
                       </div>
                     </div>
                     {approvals.map((approval) => (
-                      <div key={approval.interrupt_id} className={singleOrderApproval ? "space-y-3" : "space-y-3 rounded-xl border border-slate-200 p-3 sm:p-4"}>
+                      <div key={approval.interrupt_id} className={singleSpecialApproval ? "space-y-3" : "space-y-3 rounded-xl border border-slate-200 p-3 sm:p-4"}>
                         {approval.action === "create_order" ? <>
                           {!singleOrderApproval && <p className="text-sm font-semibold text-slate-800">Xác nhận đặt hàng</p>}
                           <OrderConfirmation data={approval.data} />
+                        </> : approval.action === "cancel_order" ? <>
+                          {!singleCancelApproval && <p className="text-sm font-semibold text-slate-800">Xác nhận hủy đơn hàng</p>}
+                          <CancelOrderConfirmation data={approval.data} />
                         </> : <>
                           <p className="break-words text-sm font-semibold text-slate-800">{approval.message}</p>
                           <dl className="divide-y divide-slate-200/70 rounded-xl bg-slate-50 px-3">
@@ -934,8 +997,9 @@ function ChatPanel({ id, sessionUser, isOpen, onClose }: { id: string; sessionUs
                                 if (approvals.length === 1) void resolveApprovals({ [approval.interrupt_id]: approved });
                                 else setDecisions((prev) => ({ ...prev, [approval.interrupt_id]: approved }));
                               }}
-                              className={`${approved ? primaryButton : "inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-40"} ${approvals.length > 1 && decisions[approval.interrupt_id] === approved ? "ring-2 ring-teal-500 ring-offset-2" : ""}`}>
-                              {approved ? <Check size={16} /> : <X size={16} />}{approved ? (singleOrderApproval ? "Xác nhận đặt hàng" : "Xác nhận") : "Hủy"}
+                              className={`${approved ? (approval.action === "cancel_order" ? "inline-flex items-center justify-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-40" : primaryButton) : "inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-40"} ${approvals.length > 1 && decisions[approval.interrupt_id] === approved ? (approval.action === "cancel_order" && approved ? "ring-2 ring-red-500 ring-offset-2" : "ring-2 ring-teal-500 ring-offset-2") : ""}`}>
+                              {approved ? (approval.action === "cancel_order" ? <X size={16} /> : <Check size={16} />) : (approval.action === "cancel_order" ? <ShieldCheck size={16} /> : <X size={16} />)}
+                              {approval.action === "cancel_order" ? (approved ? "Xác nhận hủy đơn" : "Giữ đơn hàng") : approved ? (approval.action === "create_order" ? "Xác nhận đặt hàng" : "Xác nhận") : "Hủy"}
                             </button>
                           ))}
                         </div>
@@ -998,12 +1062,16 @@ function ChatPanel({ id, sessionUser, isOpen, onClose }: { id: string; sessionUs
 
 function MessageBubble({ message }: { message: ConversationMessage }) {
   const user = message.role === "user";
+  const rawCancel = parseRawCancelConfirmation(message);
   return <div className={`flex items-start gap-2.5 ${user ? "justify-end" : "justify-start"}`}>
     {!user && <div className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-teal-100 text-teal-700"><Bot size={18} /></div>}
     <div className={`min-w-0 max-w-[88%] ${user ? "text-right" : "text-left"}`}>
       {!user && <p className="mb-1 text-[11px] font-semibold text-slate-500">AI Assistant</p>}
       <div className={`min-w-0 break-words rounded-2xl px-3.5 py-2.5 text-left text-sm leading-6 [overflow-wrap:anywhere] ${user ? "whitespace-pre-wrap rounded-tr-sm bg-teal-700 text-white" : "rounded-tl-sm border border-slate-100 bg-white text-slate-700 shadow-sm"}`}>
-        {user ? message.content : <MarkdownMessage content={isRawOrderConfirmation(message)
+        {user ? message.content : rawCancel ? <div className="space-y-2">
+          <p className="font-semibold text-slate-900">Yêu cầu hủy đơn hàng</p>
+          <dl className="space-y-1.5"><OrderInfoRow label="Mã đơn hàng" value={rawCancel.order_code} /><OrderInfoRow label="Tổng giá trị" value={orderMoney(rawCancel.order_total_amount)} /></dl>
+        </div> : <MarkdownMessage content={isRawOrderConfirmation(message)
           ? "Thông tin đơn hàng đã được gửi để bạn kiểm tra và xác nhận."
           : message.content} />}
       </div>

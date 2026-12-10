@@ -280,6 +280,10 @@ async def supervisor_node(state: MultiAgentState):
         decision.independent_read_only
         and all(name in READ_ONLY_AGENTS for name in required_agents)
     )
+    print("[SUPERVISOR] RAW DECISION:", decision.model_dump())
+    print("[SUPERVISOR] REQUIRED AGENTS:", required_agents)
+    print("[SUPERVISOR] AGENT TASKS:", agent_tasks)
+    print("[SUPERVISOR] INDEPENDENT READ ONLY:", independent_read_only)
     if len(required_agents) > 1 and not independent_read_only:
         return finish_response(
             "Yêu cầu này gồm nhiều thao tác có thể phụ thuộc nhau hoặc thay đổi dữ liệu. "

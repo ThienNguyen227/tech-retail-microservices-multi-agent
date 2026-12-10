@@ -22,6 +22,8 @@ import { SearchOrderModule } from './ai_session/search_order/search_order.module
 
 // MULTI-AGENT
 import { MultiAgentCreateOrderModule } from './customer_session/multi_agent/create_order/create_order.module';
+import { MultiAgentCancelOrderModule } from './customer_session/multi_agent/cancel_order/cancel_order.module';
+import { MultiAgentOrderInformationModule } from './customer_session/multi_agent/order_information/order_information.module';
 
 @Module({
   imports: [
@@ -55,6 +57,8 @@ import { MultiAgentCreateOrderModule } from './customer_session/multi_agent/crea
 
     // MULTI-AGENT
     MultiAgentCreateOrderModule,
+    MultiAgentCancelOrderModule,
+    MultiAgentOrderInformationModule,
 
   ],
 

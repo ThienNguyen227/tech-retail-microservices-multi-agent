@@ -25,6 +25,11 @@ from ..branch_agent.branch_tools.customer_session import (
     get_branch_detail,
 )
 
+from ..order_agent.order_tools.customer_session import (
+    get_order_list, 
+    get_order_detail,
+)
+
 # WARRANTY TOOLS
 from ..warranty_agent.warranty_tools.customer_session import (
     get_warranty_list,
@@ -67,6 +72,10 @@ tools = [
     # Branch Service
     get_branch_list,
     get_branch_detail,
+
+    # Order Service
+    get_order_list,
+    get_order_detail,
 
     # Warranty Service
     get_warranty_list,
