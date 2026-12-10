@@ -239,7 +239,8 @@ async def supervisor_node(state: MultiAgentState):
     started_at = perf_counter()
     decision = await supervisor_llm.ainvoke([
         SystemMessage(content=prompt),
-        *history[-8:],
+        # *history[-8:],
+        *history[:],
     ])
     print("[SUPERVISOR] DECISION", decision.mode,
           f"elapsed={perf_counter() - started_at:.2f}s")
@@ -337,7 +338,8 @@ def route_after_supervisor(state: MultiAgentState):
              if isinstance(history[i], HumanMessage)),
             len(history),
         )
-        previous_history = history[:last_human][-8:]
+        # previous_history = history[:last_human][-8:]
+        previous_history = history[:last_human]
         sends = []
         for name in state["required_agents"]:
             task = state["agent_tasks"][name]

@@ -8,6 +8,7 @@ import {
   Trash2, PanelLeftClose, PanelLeftOpen, LoaderCircle,
   MoreHorizontal, Pencil, AlertTriangle, Sparkles, RefreshCw,
   ArrowUpRight, LogIn, ShieldCheck, Check, Mic, MicOff,
+  ShoppingBag, Package, MapPin, Wallet, Truck, Store,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -90,6 +91,7 @@ const primaryButton = "inline-flex items-center justify-center gap-2 rounded-xl 
 // ==================== HITL DISPLAY ====================
 
 const approvalActionLabels: Record<string, string> = {
+  create_order: "đặt hàng",
   update_account_information: "cập nhật thông tin tài khoản",
   update_customer_information: "cập nhật thông tin khách hàng",
   create_customer_address: "thêm địa chỉ",
@@ -147,6 +149,164 @@ function formatApprovalValue(key: string, value: unknown): string {
   }
 
   return String(value);
+}
+
+// ==================== ORDER CONFIRMATION ====================
+
+const vndFormatter = new Intl.NumberFormat("vi-VN", {
+  style: "currency", currency: "VND", maximumFractionDigits: 2,
+});
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown> : {};
+}
+
+function orderText(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return "";
+}
+
+function orderNumber(value: unknown): number | null {
+  if (typeof value !== "number" && (typeof value !== "string" || !/^\d+(?:\.\d+)?$/.test(value.trim()))) return null;
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? number : null;
+}
+
+function orderMoney(value: unknown): string {
+  const amount = orderNumber(value);
+  return amount === null ? "Chưa có thông tin" : vndFormatter.format(amount);
+}
+
+// Chỉ nhận diện tin nhắn HITL đặt hàng dạng thô của API hiện tại.
+// Không ẩn phản hồi tư vấn, thông báo lỗi hoặc kết quả đặt hàng thành công.
+function isRawOrderConfirmation(message: ConversationMessage): boolean {
+  if (message.role !== "assistant") return false;
+  const lines = message.content.trim().split(/\r?\n/);
+  const heading = (lines[0] ?? "").replace(/^[#*\s]+|[*\s]+$/g, "").trim();
+  if (heading !== "Bạn có xác nhận đặt đơn hàng này không?") return false;
+  const raw = lines.slice(1).join("\n");
+  return ["fulfillmentType", "items", "paymentMethod", "totalAmount"].every((key) =>
+    new RegExp(`^\\s*[-*]\\s+\\*{0,2}${key}\\*{0,2}\\s*:`, "m").test(raw)
+  );
+}
+
+function OrderInfoRow({ label, value }: { label: string; value: string }) {
+  return <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 text-xs">
+    <dt className="text-slate-500">{label}</dt>
+    <dd className="min-w-0 break-words text-right font-medium text-slate-800 [overflow-wrap:anywhere]">{value || "Chưa có thông tin"}</dd>
+  </div>;
+}
+
+function OrderPriceRow({ label, value, discount = false }: { label: string; value: unknown; discount?: boolean }) {
+  const amount = orderNumber(value);
+  return <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-xs sm:text-sm">
+    <dt className="text-slate-600">{label}</dt>
+    <dd className={`font-medium tabular-nums ${discount && amount !== null && amount > 0 ? "text-emerald-700" : "text-slate-800"}`}>
+      {discount && amount !== null && amount > 0 ? "−" : ""}{orderMoney(value)}
+    </dd>
+  </div>;
+}
+
+function OrderConfirmation({ data }: { data: unknown }) {
+  const order = asRecord(data);
+  const items = Array.isArray(order.items) ? order.items.map(asRecord) : [];
+  const calculated = Array.isArray(order.calculatedProducts) ? order.calculatedProducts.map(asRecord) : [];
+  const pickup = order.fulfillmentType === "STORE_PICKUP";
+  const delivery = order.fulfillmentType === "HOME_DELIVERY";
+  const fulfillment = pickup ? "Nhận tại cửa hàng" : delivery ? "Giao hàng tận nơi" : "Chưa xác định hình thức nhận hàng";
+  const address = [order.addressLine, order.ward, order.province].map(orderText).filter(Boolean).join(", ");
+  const branch = orderText(order.branchId);
+  const paymentLabels: Record<string, string> = {
+    COD: "Thanh toán khi nhận hàng", MOMO: "Ví MoMo", VNPAY: "Thanh toán qua VNPAY",
+  };
+  const payment = paymentLabels[orderText(order.paymentMethod)] ?? "Chưa xác định phương thức thanh toán";
+  const originalSubtotal = orderNumber(order.originalSubtotal);
+  const subtotal = orderNumber(order.subtotal);
+  const discountAmount = orderNumber(order.discountAmount);
+  const couponDiscount = orderNumber(order.couponDiscountAmount);
+  // subtotal đã trừ khuyến mãi trực tiếp; không trừ lại coupon hai lần.
+  const directDiscount = originalSubtotal !== null && subtotal !== null && originalSubtotal >= subtotal
+    ? originalSubtotal - subtotal
+    : discountAmount !== null && couponDiscount !== null && discountAmount >= couponDiscount
+      ? discountAmount - couponDiscount : null;
+  const total = orderNumber(order.totalAmount) ?? orderNumber(order.expectedTotalAmount);
+  const coupon = orderText(order.couponId);
+  const FulfillmentIcon = pickup ? Store : Truck;
+  const incomplete = !items.length || total === null || (!pickup && !delivery) || !address
+    || !orderText(order.recipientName) || !orderText(order.recipientPhone)
+    || !paymentLabels[orderText(order.paymentMethod)] || (pickup && !branch);
+
+  return <div className="space-y-3">
+    <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-3 py-2.5">
+        <h4 className="flex items-center gap-2 text-xs font-semibold text-slate-800"><ShoppingBag size={16} className="text-teal-700" /> Sản phẩm đặt mua</h4>
+        <span className="text-xs text-slate-500">{items.length} dòng sản phẩm</span>
+      </div>
+      {items.length ? <div className="divide-y divide-slate-100">
+        {items.map((item, index) => {
+          const sku = orderText(item.sku);
+          const quote = sku ? calculated.find((entry) => orderText(entry.sku) === sku) : undefined;
+          const unitPrice = orderNumber(quote?.price);
+          const quantity = orderNumber(item.quantity);
+          const options = [item.storage, item.ram, item.ssd, item.color].map(orderText).filter(Boolean).join(" · ");
+          return <div key={`${sku}-${index}`} className="flex min-w-0 items-start gap-3 p-3">
+            <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-teal-50 text-teal-700"><Package size={21} /></div>
+            <div className="min-w-0 flex-1">
+              <p className="break-words text-sm font-semibold leading-5 text-slate-900">{orderText(item.productName) || "Sản phẩm chưa xác định"}</p>
+              {options && <p className="mt-1 break-words text-xs text-slate-600">{options}</p>}
+              {/* API hiện tại chỉ có SKU, chưa trả riêng tên phiên bản. */}
+              {sku && <p className="mt-1 break-all text-[10px] leading-4 text-slate-500">Mã phiên bản: {sku}</p>}
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
+                <span className="rounded-md bg-slate-100 px-2 py-1 text-xs text-slate-600">Số lượng: {quantity !== null && quantity > 0 ? quantity : "Chưa xác định"}</span>
+                <span className="text-xs font-semibold tabular-nums text-slate-800">{unitPrice === null ? "Chưa có giá gốc" : `${orderMoney(unitPrice)}/chiếc`}</span>
+              </div>
+              {orderText(quote?.promotionName) && <p className="mt-1.5 break-words text-[11px] leading-4 text-emerald-700">{orderText(quote?.promotionName)}</p>}
+            </div>
+          </div>;
+        })}
+      </div> : <p className="p-3 text-xs text-slate-500">Chưa có thông tin sản phẩm.</p>}
+    </div>
+
+    <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
+      <h4 className="flex items-center gap-2 text-xs font-semibold text-slate-800"><MapPin size={16} className="text-teal-700" /> Thông tin nhận hàng</h4>
+      <dl className="space-y-2">
+        <OrderInfoRow label="Người nhận" value={orderText(order.recipientName)} />
+        <OrderInfoRow label="Số điện thoại" value={orderText(order.recipientPhone)} />
+      </dl>
+      <div className="flex items-start gap-2.5 rounded-lg bg-slate-50 p-2.5">
+        <FulfillmentIcon size={18} className="mt-0.5 shrink-0 text-teal-700" />
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-semibold text-slate-800">{fulfillment}</p>
+          {pickup && <p className="mt-1 text-xs font-medium text-slate-700">{branch ? `Chi nhánh ${branch}` : "Chưa xác định chi nhánh"}</p>}
+          <p className="mt-1 break-words text-xs leading-5 text-slate-600">{address || "Chưa có địa chỉ"}</p>
+        </div>
+      </div>
+      <div className="flex items-center gap-2.5 border-t border-slate-100 pt-3 text-xs">
+        <Wallet size={17} className="shrink-0 text-teal-700" />
+        <div><p className="text-slate-500">Phương thức thanh toán</p><p className="mt-0.5 font-semibold text-slate-800">{payment}</p></div>
+      </div>
+    </div>
+
+    <div className="space-y-3 rounded-xl border border-teal-100 bg-teal-50/40 p-3 sm:p-4">
+      <h4 className="text-xs font-semibold text-slate-800">Chi tiết thanh toán</h4>
+      <dl className="space-y-2">
+        <OrderPriceRow label="Tạm tính theo giá gốc" value={originalSubtotal} />
+        <OrderPriceRow label="Khuyến mãi trực tiếp" value={directDiscount} discount />
+        <OrderPriceRow label={coupon ? `Coupon (mã ${coupon})` : "Giảm giá coupon"} value={couponDiscount} discount />
+        <OrderPriceRow label="Phí vận chuyển" value={order.shippingFee} />
+      </dl>
+      <div className="border-t border-teal-200/80 pt-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <span className="text-sm font-semibold text-slate-800">Tổng thanh toán</span>
+          <span className="text-xl font-bold tracking-tight text-teal-800 tabular-nums">{orderMoney(total)}</span>
+        </div>
+        {discountAmount !== null && discountAmount > 0 && <p className="mt-1 text-right text-xs font-medium text-emerald-700">Tiết kiệm {orderMoney(discountAmount)}</p>}
+      </div>
+    </div>
+    {incomplete && <p role="alert" className="flex items-start gap-2 rounded-lg bg-amber-50 p-2.5 text-xs leading-5 text-amber-800"><AlertTriangle size={15} className="mt-0.5 shrink-0" /> Thông tin đơn hàng chưa đầy đủ. Hãy kiểm tra trước khi xác nhận.</p>}
+  </div>;
 }
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -312,6 +472,8 @@ function ChatPanel({ id, sessionUser, isOpen, onClose }: { id: string; sessionUs
   const canInteract = loggedIn && !busy && !loadingList && !listError && historyReady && !dialog;
   const canSend = canInteract && (!activeId || approvalStatus === "IDLE") && approvals.length === 0;
   const canResolve = canInteract && Boolean(activeId) && approvalStatus === "WAITING_CONFIRMATION" && approvals.length > 0;
+  const hasOrderApproval = approvals.some((approval) => approval.action === "create_order");
+  const singleOrderApproval = approvals.length === 1 && hasOrderApproval;
 
   useEffect(() => {
     mounted.current = true;
@@ -732,29 +894,38 @@ function ChatPanel({ id, sessionUser, isOpen, onClose }: { id: string; sessionUs
                 <div className="mt-5 grid w-full max-w-md gap-2 sm:grid-cols-2">{["Bạn có thể làm gì?", "Xin chào, hãy giới thiệu về bạn"].map((prompt) => <button key={prompt} type="button" disabled={!canSend} onClick={() => { setInput(prompt); inputRef.current?.focus(); }} className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-3 text-left text-xs font-medium text-slate-600 transition hover:border-teal-300 hover:text-teal-700 disabled:opacity-40">{prompt}<ArrowUpRight size={15} className="shrink-0" /></button>)}</div>
               </div>}
               <div className="space-y-5">
-                {visibleMessages.map((message) => <MessageBubble key={message.id} message={message} />)}
+                {visibleMessages.map((message, index) => {
+                  // Thẻ HITL đang chờ xác nhận đã hiển thị toàn bộ thông tin cần thiết.
+                  if (hasOrderApproval && index === visibleMessages.length - 1 && isRawOrderConfirmation(message)) return null;
+                  return <MessageBubble key={message.id} message={message} />;
+                })}
                 {pendingMessage && <MessageBubble message={{ id: "pending", role: "user", content: pendingMessage, created_at: "" }} />}
                 {(operation === "send" || operation === "resume") && pendingMessage && <div className="flex items-start gap-2.5"><div className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-teal-100 text-teal-700"><Bot size={18} /></div><div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-slate-100 bg-white px-4 py-3 text-sm text-slate-500 shadow-sm"><LoaderCircle size={16} className="animate-spin text-teal-700" /> AI đang xử lý...</div></div>}
                 {activeId && loadedId === activeId && approvals.length > 0 && (
                   <div className="ml-0 space-y-3 rounded-2xl border border-teal-200 bg-white p-4 shadow-sm sm:ml-10">
                     <div className="flex items-center gap-2.5">
-                      <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-teal-50 text-teal-700"><ShieldCheck size={20} /></div>
+                      <div className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-teal-50 text-teal-700">{singleOrderApproval ? <ShoppingBag size={20} /> : <ShieldCheck size={20} />}</div>
                       <div className="min-w-0">
-                        <h3 className="text-sm font-semibold text-slate-900">Xác nhận thao tác</h3>
+                        <h3 className="text-sm font-semibold text-slate-900">{singleOrderApproval ? "Xác nhận đặt hàng" : "Xác nhận thao tác"}</h3>
                         <p className="mt-0.5 text-xs text-slate-500">Vui lòng kiểm tra thông tin trước khi xác nhận.</p>
                       </div>
                     </div>
                     {approvals.map((approval) => (
-                      <div key={approval.interrupt_id} className="space-y-3 rounded-xl border border-slate-200 p-3 sm:p-4">
-                        <p className="break-words text-sm font-semibold text-slate-800">{approval.message}</p>
-                        <dl className="divide-y divide-slate-200/70 rounded-xl bg-slate-50 px-3">
-                          {Object.entries(approval.data).map(([key, value]) => (
-                            <div key={key} className="grid gap-1 py-2.5 text-xs sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:gap-4">
-                              <dt className="font-medium text-slate-500">{approvalFieldLabels[key] ?? key}</dt>
-                              <dd className="min-w-0 whitespace-pre-wrap break-words font-semibold leading-5 text-slate-800 [overflow-wrap:anywhere]">{formatApprovalValue(key, value)}</dd>
-                            </div>
-                          ))}
-                        </dl>
+                      <div key={approval.interrupt_id} className={singleOrderApproval ? "space-y-3" : "space-y-3 rounded-xl border border-slate-200 p-3 sm:p-4"}>
+                        {approval.action === "create_order" ? <>
+                          {!singleOrderApproval && <p className="text-sm font-semibold text-slate-800">Xác nhận đặt hàng</p>}
+                          <OrderConfirmation data={approval.data} />
+                        </> : <>
+                          <p className="break-words text-sm font-semibold text-slate-800">{approval.message}</p>
+                          <dl className="divide-y divide-slate-200/70 rounded-xl bg-slate-50 px-3">
+                            {Object.entries(approval.data).map(([key, value]) => (
+                              <div key={key} className="grid gap-1 py-2.5 text-xs sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:gap-4">
+                                <dt className="font-medium text-slate-500">{approvalFieldLabels[key] ?? key}</dt>
+                                <dd className="min-w-0 whitespace-pre-wrap break-words font-semibold leading-5 text-slate-800 [overflow-wrap:anywhere]">{formatApprovalValue(key, value)}</dd>
+                              </div>
+                            ))}
+                          </dl>
+                        </>}
                         <div className="flex flex-wrap justify-end gap-2">
                           {[false, true].map((approved) => (
                             <button key={String(approved)} type="button" disabled={!canResolve}
@@ -764,7 +935,7 @@ function ChatPanel({ id, sessionUser, isOpen, onClose }: { id: string; sessionUs
                                 else setDecisions((prev) => ({ ...prev, [approval.interrupt_id]: approved }));
                               }}
                               className={`${approved ? primaryButton : "inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-40"} ${approvals.length > 1 && decisions[approval.interrupt_id] === approved ? "ring-2 ring-teal-500 ring-offset-2" : ""}`}>
-                              {approved ? <Check size={16} /> : <X size={16} />}{approved ? "Xác nhận" : "Hủy"}
+                              {approved ? <Check size={16} /> : <X size={16} />}{approved ? (singleOrderApproval ? "Xác nhận đặt hàng" : "Xác nhận") : "Hủy"}
                             </button>
                           ))}
                         </div>
@@ -832,7 +1003,9 @@ function MessageBubble({ message }: { message: ConversationMessage }) {
     <div className={`min-w-0 max-w-[88%] ${user ? "text-right" : "text-left"}`}>
       {!user && <p className="mb-1 text-[11px] font-semibold text-slate-500">AI Assistant</p>}
       <div className={`min-w-0 break-words rounded-2xl px-3.5 py-2.5 text-left text-sm leading-6 [overflow-wrap:anywhere] ${user ? "whitespace-pre-wrap rounded-tr-sm bg-teal-700 text-white" : "rounded-tl-sm border border-slate-100 bg-white text-slate-700 shadow-sm"}`}>
-        {user ? message.content : <MarkdownMessage content={message.content} />}
+        {user ? message.content : <MarkdownMessage content={isRawOrderConfirmation(message)
+          ? "Thông tin đơn hàng đã được gửi để bạn kiểm tra và xác nhận."
+          : message.content} />}
       </div>
       {message.created_at && <p className="mt-1 px-1 text-[10px] text-slate-400">{timeLabel(message.created_at)}</p>}
     </div>

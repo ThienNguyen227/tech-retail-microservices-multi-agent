@@ -334,6 +334,9 @@ async def create_order(
     price_result = _get_latest_price_result(runtime)
 
     if price_result is None:
+        print("[ORDER TOOL] CREATE FAILED")
+        print("[REASON] Không tìm thấy báo giá trong lượt hiện tại")
+
         return _error_response(
             "Phải gọi calculate_final_price trước khi tạo đơn hàng.",
             400,
