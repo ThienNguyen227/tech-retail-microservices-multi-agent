@@ -12,6 +12,9 @@ from langgraph.types import interrupt
 from ..order_service.customer_session import (
     calculate_final_price as calculate_final_price_api,
     create_order as create_order_api,
+    get_order_list as get_order_list_api,
+    get_order_detail as get_order_detail_api,
+    cancel_order as cancel_order_api,
 )
 
 
@@ -491,3 +494,174 @@ async def create_order(
         "message": "Đặt hàng thành công.",
         "outcome_unknown": False,
     }
+
+# ==================== ORDER INFORMATION HELPERS ====================
+def _get_order_auth(runtime: ToolRuntime[dict[str, str]]):
+    context = runtime.context or {}
+    user_id = context.get("user_id")
+    access_token = context.get("access_token")
+    if (
+        not isinstance(user_id, str)
+        or not re.fullmatch(r"[0-9]{1,10}", user_id.strip())
+        or not 1 <= int(user_id.strip()) <= 2147483647
+    ):
+        return None, None, _error_response("Không xác định được tài khoản.", 401)
+    if not isinstance(access_token, str) or not access_token.strip():
+        return None, None, _error_response("Access Token không hợp lệ.", 401)
+    return int(user_id.strip()), access_token.strip(), None
+
+
+def _validate_order_identifier(order_id, order_code):
+    if (order_id is None) == (order_code is None):
+        return None, None, _error_response("Chỉ cung cấp order_id hoặc order_code.", 400)
+    if order_id is not None and (
+        type(order_id) is not int or not 1 <= order_id <= 2147483647
+    ):
+        return None, None, _error_response("Order ID không hợp lệ.", 400)
+    if order_code is not None:
+        if not isinstance(order_code, str) or not 1 <= len(order_code.strip()) <= 200:
+            return None, None, _error_response("Mã đơn hàng không hợp lệ.", 400)
+        order_code = order_code.strip()
+    return order_id, order_code, None
+
+
+# ==================== 3. GET ORDER LIST TOOL ====================
+@tool
+async def get_order_list(runtime: ToolRuntime[dict[str, str]]):
+    """Tra cứu danh sách đơn hàng của khách hàng đang đăng nhập.
+
+    Dùng khi khách hàng muốn xem lịch sử đơn hàng hoặc cần xác định đơn hàng
+    cụ thể trước khi tra cứu chi tiết hay hủy. Kết quả gồm total và orders,
+    sắp xếp mới nhất trước. Không yêu cầu user_id, access_token hoặc xác nhận.
+    Không tự lựa chọn đơn hàng khi có nhiều đơn phù hợp yêu cầu hủy.
+    Không xem danh sách rỗng là lỗi và không xem lỗi API là danh sách rỗng.
+    """
+    user_id, access_token, error = _get_order_auth(runtime)
+    if error is not None:
+        return error
+
+    print("[ORDER TOOL] GET ORDER LIST")
+    result = await get_order_list_api(access_token=access_token)
+    if result["success"] is not True:
+        return result
+    if any(order["order_user_id"] != user_id for order in result["data"]["orders"]):
+        return _error_response("Không thể xác minh quyền sở hữu đơn hàng.", 502)
+    print("[ORDER TOOL] GET ORDER LIST SUCCESS:", result["data"]["total"])
+    return result
+
+
+# ==================== 4. GET ORDER DETAIL TOOL ====================
+@tool
+async def get_order_detail(
+    runtime: ToolRuntime[dict[str, str]],
+    order_id: int | None = None,
+    order_code: str | None = None,
+):
+    """Tra cứu chi tiết một đơn hàng thuộc khách hàng đang đăng nhập.
+
+    PARAMETERS:
+    - order_id: ID nội bộ kiểu số, lấy từ kết quả Tool hoặc khách hàng chỉ rõ.
+    - order_code: Mã đơn hàng chính xác khách hàng cung cấp hoặc Tool trả về.
+    Chỉ truyền một trong hai tham số, không tự tạo ID hoặc mã đơn hàng.
+    Kết quả chứa thông tin đơn hàng, sản phẩm, tổng tiền và các ID trạng thái.
+    Trạng thái xử lý 1: chờ xác nhận; 8: đã hủy.
+    Không suy đoán ý nghĩa các ID trạng thái khác nếu chưa có dữ liệu ánh xạ.
+    Không yêu cầu HITL vì đây là thao tác chỉ đọc.
+    """
+    user_id, access_token, error = _get_order_auth(runtime)
+    if error is not None:
+        return error
+    order_id, order_code, error = _validate_order_identifier(order_id, order_code)
+    if error is not None:
+        return error
+
+    print("[ORDER TOOL] GET ORDER DETAIL")
+    result = await get_order_detail_api(
+        access_token=access_token, order_id=order_id, order_code=order_code,
+    )
+    if result["success"] is not True:
+        return result
+    if result["data"]["order_user_id"] != user_id:
+        return _error_response("Không thể xác minh quyền sở hữu đơn hàng.", 502)
+    print("[ORDER TOOL] GET ORDER DETAIL SUCCESS")
+    return result
+
+
+# ==================== 5. CANCEL ORDER TOOL ====================
+@tool
+async def cancel_order(
+    runtime: ToolRuntime[dict[str, str]],
+    order_id: int | None = None,
+    order_code: str | None = None,
+):
+    """Hủy một đơn hàng của khách hàng đang đăng nhập thông qua HITL.
+
+    Chỉ gọi khi khách hàng yêu cầu hủy và đã xác định chính xác một đơn hàng.
+    Truyền order_id hoặc order_code, không truyền cả hai. Nếu chưa rõ đơn nào,
+    dùng get_order_list và yêu cầu khách hàng lựa chọn, không tự chọn.
+    Tool tự tra cứu chi tiết, xác minh quyền sở hữu và trạng thái chờ xác nhận.
+    Chỉ đơn có trạng thái xử lý 1 mới được hủy; trạng thái 8 là đã hủy.
+    Tool tự yêu cầu HITL; không hỏi xác nhận lần nữa bằng hội thoại.
+    Chỉ gọi PATCH sau khi khách hàng xác nhận. Backend kiểm tra lại trạng thái.
+    Không tự động gọi lại khi gặp lỗi, không khẳng định đã hoàn tiền hoặc
+    đã khôi phục tồn kho chỉ dựa trên kết quả hủy đơn hàng.
+    """
+    user_id, access_token, error = _get_order_auth(runtime)
+    if error is not None:
+        return error
+    order_id, order_code, error = _validate_order_identifier(order_id, order_code)
+    if error is not None:
+        return error
+
+    # Đọc dữ liệu trước interrupt; không thực hiện thao tác ghi ở bước này.
+    print("[ORDER TOOL] CHECK ORDER BEFORE CANCEL")
+    detail = await get_order_detail_api(
+        access_token=access_token, order_id=order_id, order_code=order_code,
+    )
+    if detail["success"] is not True:
+        return detail
+    order = detail["data"]
+    if order["order_user_id"] != user_id:
+        return _error_response("Không thể xác minh quyền sở hữu đơn hàng.", 502)
+
+    status = order["order_order_processing_status_id"]
+    if status == 8:
+        return _error_response("Đơn hàng này đã được hủy trước đó.", 409)
+    if status != 1:
+        return _error_response("Chỉ có thể hủy đơn hàng đang chờ xác nhận.", 409)
+
+    # Hủy theo ID đã xác minh từ Backend, không theo mã suy đoán.
+    resolved_id = order["order_id"]
+    resolved_code = order["order_code"]
+    print("[ORDER TOOL] WAITING FOR CANCEL APPROVAL")
+    approved = interrupt({
+        "action": "cancel_order",
+        "message": f"Bạn có xác nhận hủy đơn hàng {resolved_code} không?",
+        "data": {
+            "order_id": resolved_id,
+            "order_code": resolved_code,
+            "order_total_amount": order.get("order_total_amount"),
+        },
+    })
+
+    if approved is not True:
+        return {
+            **_error_response("Bạn đã từ chối thao tác hủy đơn hàng."),
+            "cancelled": True,
+        }
+
+    print("[ORDER TOOL] CANCEL APPROVED")
+    result = await cancel_order_api(access_token=access_token, order_id=resolved_id)
+    if result["success"] is not True:
+        print("[ORDER TOOL] CANCEL FAILED:", result.get("status_code"))
+        return result
+
+    cancelled = result["data"]
+    if (
+        cancelled["order_user_id"] != user_id
+        or cancelled["order_code"] != resolved_code
+    ):
+        return _error_response("Chưa xác minh được đơn hàng vừa hủy.", 502, True)
+
+    print("[ORDER TOOL] CANCEL VERIFIED SUCCESS")
+    return result

@@ -10,6 +10,9 @@ import { Warehouse1Module } from './admin_session/warehouse_1/warehouse_1.module
 import { CentralWarehouseModule } from './admin_session/central_warehouse/central_warehouse.module';
 import { DashboardAdminModule } from './admin_session/dashboard/dashboard.module';
 
+// MULTI-AGENT
+import { MultiAgentCheckStockAvailabilityModule } from './customer_session/multi_agent/check_stock_availability/check_stock_availability.module'; 
+
 @Module({
   imports: [
     PrismaModule, 
@@ -23,6 +26,9 @@ import { DashboardAdminModule } from './admin_session/dashboard/dashboard.module
     Warehouse1Module,
     CentralWarehouseModule,
     DashboardAdminModule,
+
+    // MULTI-AGENT
+    MultiAgentCheckStockAvailabilityModule,
   ],
   controllers: [],
   providers: [],
