@@ -8,7 +8,7 @@ import {
   Trash2, PanelLeftClose, PanelLeftOpen, LoaderCircle,
   MoreHorizontal, Pencil, AlertTriangle, Sparkles, RefreshCw,
   ArrowUpRight, LogIn, ShieldCheck, Check, Mic, MicOff,
-  ShoppingBag, Package, MapPin, Wallet, Truck, Store,
+  ShoppingBag, ShoppingCart, Package, MapPin, Wallet, Truck, Store,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -93,6 +93,10 @@ const primaryButton = "inline-flex items-center justify-center gap-2 rounded-xl 
 const approvalActionLabels: Record<string, string> = {
   create_order: "đặt hàng",
   cancel_order: "hủy đơn hàng",
+  add_cart_item: "thêm sản phẩm vào giỏ hàng",
+  update_cart_quantity: "cập nhật số lượng sản phẩm",
+  remove_cart_item: "xóa sản phẩm khỏi giỏ hàng",
+  clear_cart: "xóa toàn bộ giỏ hàng",
   update_account_information: "cập nhật thông tin tài khoản",
   update_customer_information: "cập nhật thông tin khách hàng",
   create_customer_address: "thêm địa chỉ",
@@ -105,6 +109,11 @@ const approvalFieldLabels: Record<string, string> = {
   order_id: "ID đơn hàng",
   order_code: "Mã đơn hàng",
   order_total_amount: "Tổng giá trị đơn hàng",
+  product_name: "Tên sản phẩm",
+  sku: "Mã phiên bản (SKU)",
+  quantity: "Số lượng",
+  price: "Đơn giá",
+  total_price: "Thành tiền",
   user_name: "Tên tài khoản mới",
   user_phone: "Số điện thoại mới",
   customer_full_name: "Họ và tên",
@@ -121,7 +130,7 @@ const approvalFieldLabels: Record<string, string> = {
 
 function formatApprovalValue(key: string, value: unknown): string {
   if (value === null || value === undefined) return "Chưa có thông tin";
-  if (key === "order_total_amount") return orderMoney(value);
+  if (["order_total_amount", "price", "total_price"].includes(key)) return orderMoney(value);
 
   if (key === "customer_gender" && typeof value === "string") {
     const genders: Record<string, string> = { MALE: "Nam", FEMALE: "Nữ", OTHER: "Khác" };
@@ -365,6 +374,170 @@ function OrderConfirmation({ data }: { data: unknown }) {
   </div>;
 }
 
+
+// ==================== CART CONFIRMATION ====================
+
+const cartApprovalUI = {
+  add_cart_item: {
+    title: "Thêm vào giỏ hàng",
+    confirm: "Thêm vào giỏ",
+    description: "Kiểm tra phiên bản, số lượng và đơn giá trước khi thêm.",
+    question: "Bạn có xác nhận thêm sản phẩm vào giỏ hàng không?",
+    fields: ["product_name", "sku", "quantity", "price", "total_price"],
+    icon: ShoppingCart,
+    destructive: false,
+  },
+  update_cart_quantity: {
+    title: "Cập nhật số lượng",
+    confirm: "Lưu số lượng",
+    description: "Số lượng bên dưới là số lượng mới của sản phẩm trong giỏ hàng.",
+    question: "Bạn có xác nhận cập nhật số lượng sản phẩm không?",
+    fields: ["sku", "quantity"],
+    icon: Pencil,
+    destructive: false,
+  },
+  remove_cart_item: {
+    title: "Xóa sản phẩm",
+    confirm: "Xóa sản phẩm",
+    description: "Toàn bộ số lượng của phiên bản này sẽ được xóa khỏi giỏ hàng.",
+    question: "Bạn có xác nhận xóa sản phẩm khỏi giỏ hàng không?",
+    fields: ["sku"],
+    icon: Trash2,
+    destructive: true,
+  },
+  clear_cart: {
+    title: "Xóa toàn bộ giỏ hàng",
+    confirm: "Xóa giỏ hàng",
+    description: "Tất cả sản phẩm trong giỏ hàng sẽ bị xóa. Thao tác này không hủy các đơn hàng đã đặt.",
+    question: "Bạn có xác nhận xóa toàn bộ sản phẩm trong giỏ hàng không?",
+    fields: [],
+    icon: Trash2,
+    destructive: true,
+  },
+} as const;
+
+type CartApprovalAction = keyof typeof cartApprovalUI;
+
+function isCartApprovalAction(action: string): action is CartApprovalAction {
+  return Object.prototype.hasOwnProperty.call(cartApprovalUI, action);
+}
+
+function isDestructiveApproval(action: string): boolean {
+  return action === "cancel_order" || (isCartApprovalAction(action) && cartApprovalUI[action].destructive);
+}
+
+function approvalButtonLabel(action: string, approved: boolean): string {
+  if (action === "cancel_order") return approved ? "Xác nhận hủy đơn" : "Giữ đơn hàng";
+  if (isCartApprovalAction(action)) {
+    return approved ? cartApprovalUI[action].confirm : isDestructiveApproval(action) ? "Giữ nguyên" : "Hủy";
+  }
+  return approved ? (action === "create_order" ? "Xác nhận đặt hàng" : "Xác nhận") : "Hủy";
+}
+
+function cartQuantity(value: unknown): number | null {
+  const quantity = orderNumber(value);
+  return quantity !== null && Number.isSafeInteger(quantity) && quantity > 0 ? quantity : null;
+}
+
+// Nhận diện nội dung HITL đã lưu trong lịch sử dựa trên đúng câu hỏi và trường dữ liệu.
+// Không coi phản hồi tra cứu sản phẩm hoặc giỏ hàng thông thường là yêu cầu xác nhận.
+function parseRawCartConfirmation(message: ConversationMessage): { action: CartApprovalAction; data: Record<string, string> } | null {
+  if (message.role !== "assistant") return null;
+  const lines = message.content.trim().split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const heading = (lines.shift() ?? "").replace(/^[#*\s]+|[*\s]+$/g, "").trim();
+  const action = (Object.keys(cartApprovalUI) as CartApprovalAction[]).find((key) => cartApprovalUI[key].question === heading);
+  if (!action) return null;
+  const fields: readonly string[] = cartApprovalUI[action].fields;
+  const data: Record<string, string> = {};
+  for (const line of lines) {
+    const match = /^[-*]\s+([^:]+):\s*(.+)$/.exec(line.replace(/\*\*/g, ""));
+    if (!match) return null;
+    const label = match[1].trim().replace(/^`|`$/g, "");
+    const key = fields.find((field) => field === label || approvalFieldLabels[field] === label);
+    if (!key || Object.prototype.hasOwnProperty.call(data, key)) return null;
+    const value = match[2].trim().replace(/^`|`$/g, "");
+    if (!value) return null;
+    data[key] = value;
+  }
+  if (fields.length !== Object.keys(data).length) return null;
+  if (fields.includes("quantity") && cartQuantity(data.quantity) === null) return null;
+  if (fields.includes("price") && (orderNumber(data.price) === null || orderNumber(data.total_price) === null)) return null;
+  return { action, data };
+}
+
+function matchesCartApproval(message: ConversationMessage, approvals: Approval[]): boolean {
+  const raw = parseRawCartConfirmation(message);
+  if (!raw) return false;
+  return approvals.some((approval) => {
+    if (approval.action !== raw.action) return false;
+    const data = asRecord(approval.data);
+    if (Object.keys(data).length !== Object.keys(raw.data).length) return false;
+    return Object.entries(raw.data).every(([key, value]) =>
+      ["quantity", "price", "total_price"].includes(key)
+        ? orderNumber(data[key]) === orderNumber(value)
+        : orderText(data[key]) === value,
+    );
+  });
+}
+
+function CartConfirmation({ action, data, historical = false }: {
+  action: CartApprovalAction;
+  data: unknown;
+  historical?: boolean;
+}) {
+  const config = cartApprovalUI[action];
+  const cart = asRecord(data);
+  const productName = orderText(cart.product_name);
+  const sku = orderText(cart.sku);
+  const quantity = cartQuantity(cart.quantity);
+  const Icon = config.icon;
+  const adding = action === "add_cart_item";
+  const updating = action === "update_cart_quantity";
+  const clearing = action === "clear_cart";
+  const fields: readonly string[] = config.fields;
+  const incomplete = (!clearing && !sku) || ((adding || updating) && quantity === null)
+    || (adding && (!productName || orderNumber(cart.price) === null || orderNumber(cart.total_price) === null));
+  const extraFields = Object.entries(cart).filter(([key]) => !fields.includes(key) && key !== "product_name");
+
+  return <div className="space-y-3">
+    {(!historical || clearing) && <div className={`flex items-start gap-3 rounded-xl border p-3 ${config.destructive ? "border-red-100 bg-red-50/60" : "border-teal-100 bg-teal-50/50"}`}>
+      <div className={`grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white ${config.destructive ? "text-red-600 ring-1 ring-red-100" : "text-teal-700 ring-1 ring-teal-100"}`}><Icon size={20} /></div>
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-semibold text-slate-900">{clearing ? "Toàn bộ sản phẩm trong giỏ hàng" : config.title}</p>
+        <p className="mt-1 text-xs leading-5 text-slate-600">{historical && clearing ? "Phạm vi yêu cầu: toàn bộ giỏ hàng." : config.description}</p>
+      </div>
+    </div>}
+    {!clearing && <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <div className="flex min-w-0 items-start gap-3 p-3">
+        <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-slate-100 text-slate-600"><Package size={21} /></div>
+        <div className="min-w-0 flex-1">
+          <p className="break-words text-sm font-semibold leading-5 text-slate-900">{productName || "Sản phẩm trong giỏ hàng"}</p>
+          <p className="mt-1 text-[10px] font-medium uppercase tracking-wide text-slate-500">Mã phiên bản (SKU)</p>
+          <p className="mt-0.5 break-all text-xs leading-5 text-slate-700">{sku || "Chưa có thông tin"}</p>
+        </div>
+      </div>
+      {(adding || updating) && <div className="border-t border-slate-100 px-3 py-3">
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-xs font-medium text-slate-600">{adding ? "Số lượng thêm" : "Số lượng mới"}</span>
+          <span className="rounded-lg bg-teal-50 px-3 py-1.5 text-sm font-bold text-teal-800 tabular-nums">{quantity === null ? "Chưa xác định" : `${quantity} sản phẩm`}</span>
+        </div>
+        {adding && <dl className="mt-3"><OrderPriceRow label="Đơn giá" value={cart.price} /></dl>}
+      </div>}
+      {adding && <div className="border-t border-teal-100 bg-teal-50/50 px-3 py-3">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <span className="text-xs font-semibold text-slate-700">Thành tiền sản phẩm thêm</span>
+          <span className="text-lg font-bold tracking-tight text-teal-800 tabular-nums">{orderMoney(cart.total_price)}</span>
+        </div>
+        <p className="mt-1 text-[11px] leading-4 text-slate-500">Theo giá gốc, chưa áp dụng khuyến mãi hoặc coupon.</p>
+      </div>}
+    </div>}
+    {extraFields.length > 0 && <dl className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+      {extraFields.map(([key, value]) => <OrderInfoRow key={key} label={approvalFieldLabels[key] ?? key} value={formatApprovalValue(key, value)} />)}
+    </dl>}
+    {incomplete && <p role="alert" className="flex items-start gap-2 rounded-lg bg-amber-50 p-2.5 text-xs leading-5 text-amber-800"><AlertTriangle size={15} className="mt-0.5 shrink-0" /> Thông tin sản phẩm chưa đầy đủ. Hãy kiểm tra lại.</p>}
+  </div>;
+}
+
 function errorMessage(error: unknown, fallback: string): string {
   if (axios.isAxiosError(error)) {
     const status = error.response?.status;
@@ -531,7 +704,12 @@ function ChatPanel({ id, sessionUser, isOpen, onClose }: { id: string; sessionUs
   const hasOrderApproval = approvals.some((approval) => approval.action === "create_order");
   const singleOrderApproval = approvals.length === 1 && hasOrderApproval;
   const singleCancelApproval = approvals.length === 1 && approvals[0].action === "cancel_order";
-  const singleSpecialApproval = singleOrderApproval || singleCancelApproval;
+  const singleCartAction = approvals.length === 1 && isCartApprovalAction(approvals[0].action)
+    ? approvals[0].action : null;
+  const singleCartApproval = singleCartAction !== null;
+  const singleDestructiveApproval = approvals.length === 1 && isDestructiveApproval(approvals[0].action);
+  const singleSpecialApproval = singleOrderApproval || singleCancelApproval || singleCartApproval;
+  const ApprovalIcon = singleCartAction ? cartApprovalUI[singleCartAction].icon : singleCancelApproval ? X : singleOrderApproval ? ShoppingBag : ShieldCheck;
 
   useEffect(() => {
     mounted.current = true;
@@ -955,18 +1133,18 @@ function ChatPanel({ id, sessionUser, isOpen, onClose }: { id: string; sessionUs
                 {visibleMessages.map((message, index) => {
                   // Thẻ HITL đang chờ xác nhận đã hiển thị toàn bộ thông tin cần thiết.
                   if (index === visibleMessages.length - 1 && (
-                    (hasOrderApproval && isRawOrderConfirmation(message)) || matchesCancelApproval(message, approvals)
+                    (hasOrderApproval && isRawOrderConfirmation(message)) || matchesCancelApproval(message, approvals) || matchesCartApproval(message, approvals)
                   )) return null;
                   return <MessageBubble key={message.id} message={message} />;
                 })}
                 {pendingMessage && <MessageBubble message={{ id: "pending", role: "user", content: pendingMessage, created_at: "" }} />}
                 {(operation === "send" || operation === "resume") && pendingMessage && <div className="flex items-start gap-2.5"><div className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-teal-100 text-teal-700"><Bot size={18} /></div><div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-slate-100 bg-white px-4 py-3 text-sm text-slate-500 shadow-sm"><LoaderCircle size={16} className="animate-spin text-teal-700" /> AI đang xử lý...</div></div>}
                 {activeId && loadedId === activeId && approvals.length > 0 && (
-                  <div className={`ml-0 space-y-3 rounded-2xl border bg-white p-4 shadow-sm sm:ml-10 ${singleCancelApproval ? "border-red-200" : "border-teal-200"}`}>
+                  <div className={`ml-0 space-y-3 rounded-2xl border bg-white p-4 shadow-sm sm:ml-10 ${singleDestructiveApproval ? "border-red-200" : "border-teal-200"}`}>
                     <div className="flex items-center gap-2.5">
-                      <div className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl ${singleCancelApproval ? "bg-red-50 text-red-600" : "bg-teal-50 text-teal-700"}`}>{singleCancelApproval ? <X size={20} /> : singleOrderApproval ? <ShoppingBag size={20} /> : <ShieldCheck size={20} />}</div>
+                      <div className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl ${singleDestructiveApproval ? "bg-red-50 text-red-600" : "bg-teal-50 text-teal-700"}`}><ApprovalIcon size={20} /></div>
                       <div className="min-w-0">
-                        <h3 className="text-sm font-semibold text-slate-900">{singleOrderApproval ? "Xác nhận đặt hàng" : singleCancelApproval ? "Xác nhận hủy đơn hàng" : "Xác nhận thao tác"}</h3>
+                        <h3 className="text-sm font-semibold text-slate-900">{singleOrderApproval ? "Xác nhận đặt hàng" : singleCancelApproval ? "Xác nhận hủy đơn hàng" : singleCartAction ? `Xác nhận ${cartApprovalUI[singleCartAction].title.toLocaleLowerCase("vi-VN")}` : "Xác nhận thao tác"}</h3>
                         <p className="mt-0.5 text-xs text-slate-500">Vui lòng kiểm tra thông tin trước khi xác nhận.</p>
                       </div>
                     </div>
@@ -978,6 +1156,8 @@ function ChatPanel({ id, sessionUser, isOpen, onClose }: { id: string; sessionUs
                         </> : approval.action === "cancel_order" ? <>
                           {!singleCancelApproval && <p className="text-sm font-semibold text-slate-800">Xác nhận hủy đơn hàng</p>}
                           <CancelOrderConfirmation data={approval.data} />
+                        </> : isCartApprovalAction(approval.action) ? <>
+                          <CartConfirmation action={approval.action} data={approval.data} />
                         </> : <>
                           <p className="break-words text-sm font-semibold text-slate-800">{approval.message}</p>
                           <dl className="divide-y divide-slate-200/70 rounded-xl bg-slate-50 px-3">
@@ -997,9 +1177,9 @@ function ChatPanel({ id, sessionUser, isOpen, onClose }: { id: string; sessionUs
                                 if (approvals.length === 1) void resolveApprovals({ [approval.interrupt_id]: approved });
                                 else setDecisions((prev) => ({ ...prev, [approval.interrupt_id]: approved }));
                               }}
-                              className={`${approved ? (approval.action === "cancel_order" ? "inline-flex items-center justify-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-40" : primaryButton) : "inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-40"} ${approvals.length > 1 && decisions[approval.interrupt_id] === approved ? (approval.action === "cancel_order" && approved ? "ring-2 ring-red-500 ring-offset-2" : "ring-2 ring-teal-500 ring-offset-2") : ""}`}>
-                              {approved ? (approval.action === "cancel_order" ? <X size={16} /> : <Check size={16} />) : (approval.action === "cancel_order" ? <ShieldCheck size={16} /> : <X size={16} />)}
-                              {approval.action === "cancel_order" ? (approved ? "Xác nhận hủy đơn" : "Giữ đơn hàng") : approved ? (approval.action === "create_order" ? "Xác nhận đặt hàng" : "Xác nhận") : "Hủy"}
+                              className={`${approved ? (isDestructiveApproval(approval.action) ? "inline-flex items-center justify-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-40" : primaryButton) : "inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-40"} ${approvals.length > 1 && decisions[approval.interrupt_id] === approved ? (isDestructiveApproval(approval.action) && approved ? "ring-2 ring-red-500 ring-offset-2" : "ring-2 ring-teal-500 ring-offset-2") : ""}`}>
+                              {approved ? (approval.action === "cancel_order" ? <X size={16} /> : isDestructiveApproval(approval.action) ? <Trash2 size={16} /> : <Check size={16} />) : (isDestructiveApproval(approval.action) ? <ShieldCheck size={16} /> : <X size={16} />)}
+                              {approvalButtonLabel(approval.action, approved)}
                             </button>
                           ))}
                         </div>
@@ -1063,12 +1243,16 @@ function ChatPanel({ id, sessionUser, isOpen, onClose }: { id: string; sessionUs
 function MessageBubble({ message }: { message: ConversationMessage }) {
   const user = message.role === "user";
   const rawCancel = parseRawCancelConfirmation(message);
+  const rawCart = parseRawCartConfirmation(message);
   return <div className={`flex items-start gap-2.5 ${user ? "justify-end" : "justify-start"}`}>
     {!user && <div className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-teal-100 text-teal-700"><Bot size={18} /></div>}
     <div className={`min-w-0 max-w-[88%] ${user ? "text-right" : "text-left"}`}>
       {!user && <p className="mb-1 text-[11px] font-semibold text-slate-500">AI Assistant</p>}
       <div className={`min-w-0 break-words rounded-2xl px-3.5 py-2.5 text-left text-sm leading-6 [overflow-wrap:anywhere] ${user ? "whitespace-pre-wrap rounded-tr-sm bg-teal-700 text-white" : "rounded-tl-sm border border-slate-100 bg-white text-slate-700 shadow-sm"}`}>
-        {user ? message.content : rawCancel ? <div className="space-y-2">
+        {user ? message.content : rawCart ? <div className="space-y-2">
+          <p className="font-semibold text-slate-900">Yêu cầu {cartApprovalUI[rawCart.action].title.toLocaleLowerCase("vi-VN")}</p>
+          <CartConfirmation action={rawCart.action} data={rawCart.data} historical />
+        </div> : rawCancel ? <div className="space-y-2">
           <p className="font-semibold text-slate-900">Yêu cầu hủy đơn hàng</p>
           <dl className="space-y-1.5"><OrderInfoRow label="Mã đơn hàng" value={rawCancel.order_code} /><OrderInfoRow label="Tổng giá trị" value={orderMoney(rawCancel.order_total_amount)} /></dl>
         </div> : <MarkdownMessage content={isRawOrderConfirmation(message)

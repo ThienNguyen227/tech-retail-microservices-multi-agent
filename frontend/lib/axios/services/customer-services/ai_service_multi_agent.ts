@@ -41,19 +41,46 @@ export interface GetPendingApprovalsResponse {
   approvals: Approval[];
 }
 
+// function validateApprovals(approvals: Approval[], waiting: boolean) {
+//   if (!Array.isArray(approvals) || waiting !== (approvals.length > 0)) {
+//     throw new Error("Trạng thái xác nhận không hợp lệ.");
+//   }
+//   const ids = new Set<string>();
+//   for (const item of approvals) {
+//     if (!item || typeof item.interrupt_id !== "string" || !item.interrupt_id.trim()
+//       || ids.has(item.interrupt_id) || typeof item.action !== "string"
+//       || typeof item.message !== "string" || !item.data
+//       || typeof item.data !== "object" || Array.isArray(item.data)
+//       || !Object.keys(item.data).length) {
+//       throw new Error("Dữ liệu xác nhận không hợp lệ.");
+//     }
+//     ids.add(item.interrupt_id);
+//   }
+// }
+
 function validateApprovals(approvals: Approval[], waiting: boolean) {
   if (!Array.isArray(approvals) || waiting !== (approvals.length > 0)) {
     throw new Error("Trạng thái xác nhận không hợp lệ.");
   }
+
   const ids = new Set<string>();
+
   for (const item of approvals) {
-    if (!item || typeof item.interrupt_id !== "string" || !item.interrupt_id.trim()
-      || ids.has(item.interrupt_id) || typeof item.action !== "string"
-      || typeof item.message !== "string" || !item.data
-      || typeof item.data !== "object" || Array.isArray(item.data)
-      || !Object.keys(item.data).length) {
+    if (
+      !item ||
+      typeof item.interrupt_id !== "string" ||
+      !item.interrupt_id.trim() ||
+      ids.has(item.interrupt_id) ||
+      typeof item.action !== "string" ||
+      typeof item.message !== "string" ||
+      !item.data ||
+      typeof item.data !== "object" ||
+      Array.isArray(item.data) ||
+      (item.action !== "clear_cart" && !Object.keys(item.data).length)
+    ) {
       throw new Error("Dữ liệu xác nhận không hợp lệ.");
     }
+
     ids.add(item.interrupt_id);
   }
 }
