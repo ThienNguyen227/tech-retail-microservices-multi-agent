@@ -3,6 +3,9 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { MongooseModule } from '@nestjs/mongoose';
 import { CartModule } from './carts/cart.module';
 
+// MULTI-AGENT
+import { CartMultiAgentModule } from './customer_session/multi_agent/multi_agent.module';
+
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -19,6 +22,9 @@ import { CartModule } from './carts/cart.module';
       inject: [ConfigService],
     }),
     CartModule,
+
+    // MULTI-AGENT
+    CartMultiAgentModule,
   ],
 })
 export class AppModule {}

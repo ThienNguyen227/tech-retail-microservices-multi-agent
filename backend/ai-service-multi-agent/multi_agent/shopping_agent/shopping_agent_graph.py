@@ -19,6 +19,9 @@ from ..order_agent.order_tools.customer_session import (
 )
 from ..inventory_agent.inventory_tools.customer_session import check_stock_availability
 from ..promotion_agent.promotion_tools.customer_session import get_all_coupons
+from ..cart_agent.cart_tools.customer_session import (
+    get_cart, add_cart_item, update_cart_quantity, remove_cart_item, clear_cart,
+)
 
 load_dotenv()
 
@@ -39,14 +42,19 @@ llm = ChatOllama(
 
 tools = [
     get_account_information, get_customer_information,
-    search_product, get_product_variants,
+    # search_product, 
+    get_product_variants,
     get_branch_list, get_branch_detail,
     get_all_coupons, calculate_final_price, create_order,
     get_order_list, get_order_detail, cancel_order,
     check_stock_availability,
+    get_cart, add_cart_item, update_cart_quantity, remove_cart_item, clear_cart,
 ]
 llm_with_tools = llm.bind_tools(tools)
-MUTATION_TOOLS = {"create_order", "cancel_order"}
+CART_MUTATION_TOOLS = {
+    "add_cart_item", "update_cart_quantity", "remove_cart_item", "clear_cart",
+}
+MUTATION_TOOLS = {"create_order", "cancel_order"} | CART_MUTATION_TOOLS
 
 
 # 2. State và Runtime Context
@@ -87,7 +95,74 @@ def tool_response(calls):
 
 
 # 4. Kết quả thao tác ghi: không gọi LLM sau khi Tool hoàn tất
+CART_ACTIONS = {
+    "add_cart_item": "thêm sản phẩm vào giỏ hàng",
+    "update_cart_quantity": "cập nhật số lượng sản phẩm",
+    "remove_cart_item": "xóa sản phẩm khỏi giỏ hàng",
+    "clear_cart": "xóa toàn bộ giỏ hàng",
+}
+
+
+def handle_cart_mutation_result(message: ToolMessage):
+    result = parse_tool_result(message)
+    action = CART_ACTIONS[message.name]
+    unknown = (
+        f"Chưa xác minh được kết quả {action}. "
+        "Vui lòng kiểm tra giỏ hàng trước khi thử lại."
+    )
+
+    if result is None or result.get("outcome_unknown") is True:
+        return final_response(unknown)
+
+    print("[SHOPPING AGENT] CART MUTATION RESULT", message.name,
+          result.get("success"), result.get("status_code"))
+
+    if result.get("cancelled") is True:
+        return final_response(f"Bạn đã từ chối yêu cầu {action}. Thao tác không được thực hiện.")
+
+    if result.get("success") is not True:
+        return final_response(result.get("message") or f"Không thể {action}.")
+
+    cart = result.get("data")
+    if not isinstance(cart, dict):
+        return final_response(unknown)
+
+    items = cart.get("items")
+    total = cart.get("totalPrice")
+    if not isinstance(items, list) or type(total) not in (int, float):
+        return final_response(unknown)
+
+    if not 0 <= total < float("inf"):
+        return final_response(unknown)
+
+    if any(
+        not isinstance(item, dict)
+        or not isinstance(item.get("sku"), str)
+        or type(item.get("quantity")) is not int
+        or item["quantity"] < 1
+        for item in items
+    ):
+        return final_response(unknown)
+
+    if message.name == "clear_cart" and (items or total != 0):
+        return final_response(unknown)
+
+    success_message = action[0].upper() + action[1:] + " thành công!"
+    if not items:
+        return final_response(f"{success_message}\n\nGiỏ hàng hiện đang trống.")
+
+    quantity = sum(item["quantity"] for item in items)
+    return final_response(
+        f"{success_message}\n\n"
+        f"- **Tổng số lượng:** {quantity}\n"
+        f"- **Tổng tiền giỏ hàng (chưa tính khuyến mãi):** {total:,.0f} VNĐ"
+    )
+
+
 def handle_mutation_result(message: ToolMessage):
+    if message.name in CART_MUTATION_TOOLS:
+        return handle_cart_mutation_result(message)
+
     result = parse_tool_result(message)
     is_cancel = message.name == "cancel_order"
     action = "hủy đơn hàng" if is_cancel else "đặt hàng"
@@ -203,7 +278,7 @@ async def llm_node(state: ShoppingAgentState):
     mutations = [call for call in calls if call["name"] in MUTATION_TOOLS]
 
     if len(mutations) > 1:
-        return final_response("Vui lòng thực hiện từng thao tác tạo hoặc hủy đơn hàng riêng.")
+        return final_response("Vui lòng thực hiện từng thao tác thay đổi giỏ hàng hoặc đơn hàng riêng.")
 
     if reads and mutations:
         print("[SHOPPING AGENT] READ TOOLS FIRST")
