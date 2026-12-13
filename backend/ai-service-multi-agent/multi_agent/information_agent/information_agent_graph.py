@@ -9,12 +9,12 @@ from langgraph.prebuilt import ToolNode, tools_condition
 
 from .information_agent_prompt import INFORMATION_AGENT_PROMPT
 
-# USER TOOLS
+# 1. USER TOOLS
 from ..user_agent.user_tools.customer_session import (
     get_account_information,
 )
 
-# CUSTOMER TOOLS
+# 2. CUSTOMER TOOLS
 from ..customer_agent.customer_tools.customer_session import (
     get_customer_information,
 )
@@ -99,26 +99,16 @@ class AgentRuntimeContext(TypedDict):
 # 4. LLM Node
 
 async def llm_node(state: InformationAgentState):
-
     task = state.get("task", "")
-
-    prompt = (
-        INFORMATION_AGENT_PROMPT
-        + "\n\n# SUPERVISOR TASK\n"
-        + task
-    )
-
+    prompt = (INFORMATION_AGENT_PROMPT+ "\n\n# SUPERVISOR TASK\n"+ task)
     messages = [
         SystemMessage(content=prompt),
-        *state["messages"],
+        *state["messages"]
     ]
 
     print("[INFORMATION AGENT] LLM START")
-
     response = await llm_with_tools.ainvoke(messages)
-
     response.name = "information_agent"
-
     if response.tool_calls:
         print(
             "[INFORMATION AGENT] TOOL CALLS:",
@@ -136,27 +126,10 @@ async def llm_node(state: InformationAgentState):
 
 
 # 5. Graph
-
-builder = StateGraph(
-    InformationAgentState,
-    context_schema=AgentRuntimeContext,
-)
-
-builder.add_node(
-    "llm",
-    llm_node,
-)
-
-builder.add_node(
-    "tools",
-    ToolNode(tools),
-)
-
-builder.add_edge(
-    START,
-    "llm",
-)
-
+builder = StateGraph(InformationAgentState, context_schema=AgentRuntimeContext)
+builder.add_node("llm", llm_node)
+builder.add_node("tools", ToolNode(tools))
+builder.add_edge(START, "llm")
 builder.add_conditional_edges(
     "llm",
     tools_condition,
@@ -165,13 +138,5 @@ builder.add_conditional_edges(
         END: END,
     },
 )
-
-builder.add_edge(
-    "tools",
-    "llm",
-)
-
-
-# 6. Compile Graph
-
+builder.add_edge("tools", "llm")
 information_agent = builder.compile()
