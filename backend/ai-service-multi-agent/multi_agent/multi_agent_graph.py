@@ -20,7 +20,15 @@ from langgraph.errors import GraphBubbleUp
 from .multi_agent_database import mongo_client
 from .supervisor_prompt import SUPERVISOR_PROMPT, AGENT_DESCRIPTIONS
 from .information_agent.information_agent_graph import information_agent
-from .profile_agent.profile_agent_graph import profile_agent
+from .profile_agent.profile_agent_graph import (
+    profile_agent,
+    AccountUpdateState,
+    CustomerUpdateState,
+    AddressCreateState,
+    AddressUpdateState,
+    AddressTargetState,
+    BUSINESS_STATE_KEYS,
+)
 from .consulting_agent.consulting_agent_graph import consulting_agent
 from .shopping_agent.shopping_agent_graph import shopping_agent
 
@@ -73,6 +81,14 @@ class MultiAgentState(MessagesState):
     ]
     failed_agents: list[str]
 
+    # BUSINESS STATE: dùng chung với Profile Agent.
+    account_update: AccountUpdateState
+    customer_update: CustomerUpdateState
+    address_create: AddressCreateState
+    address_update: AddressUpdateState
+    address_delete: AddressTargetState
+    address_set_default: AddressTargetState
+
 
 class ParallelAgentInput(MessagesState):
     agent_name: str
@@ -120,7 +136,6 @@ AGENT_GRAPHS = {
     "profile_agent": profile_agent,
     "consulting_agent": consulting_agent,
     "shopping_agent": shopping_agent,
-    # "payment_agent": payment_agent,
 }
 
 AGENT_LABELS = {
@@ -151,6 +166,12 @@ def initialize_node(state: MultiAgentState):
         "independent_read_only": False,
         "parallel_results": {},
         "failed_agents": [],
+
+        # PROFILE AGENT BUSINESS STATE: dùng chung với Profile Agent.
+        **{
+            key: dict(state.get(key) or {})
+            for key in BUSINESS_STATE_KEYS
+        },
     }
 
 
@@ -195,6 +216,14 @@ def combine_results(required_agents, results, unsupported):
 
 
 async def supervisor_node(state: MultiAgentState):
+    print(
+        "[SUPERVISOR BUSINESS STATE]:",
+        {
+            key: state.get(key) or {}
+            for key in BUSINESS_STATE_KEYS
+        }
+    )
+    
     required_agents = state.get("required_agents", [])
     results = dict(state.get("agent_results", {}))
     unsupported = state.get("unsupported", [])
@@ -236,12 +265,37 @@ async def supervisor_node(state: MultiAgentState):
     prompt = SUPERVISOR_PROMPT + "\n\n# RUNTIME INFORMATION\n" + json.dumps(
         registered_agents, ensure_ascii=False
     )
+    # Chỉ cung cấp tên trường đang chờ, không gửi giá trị cá nhân.
+    pending_updates = {
+        key: list(state[key].keys())
+        for key in BUSINESS_STATE_KEYS
+        if state.get(key)
+    }
+
+    if pending_updates:
+
+        prompt += (
+            "\n\n# PENDING PROFILE UPDATES\n"
+            + json.dumps(
+                pending_updates,
+                ensure_ascii=False
+            )
+            + "\nNếu khách hàng yêu cầu bổ sung, chỉnh sửa "
+            "hoặc tiếp tục nghiệp vụ đang chờ, "
+            "hãy chuyển đến profile_agent. "
+            "Không tự thực hiện cập nhật chỉ vì "
+            "tồn tại dữ liệu đang chờ. "
+            "Nếu yêu cầu không liên quan, "
+            "hãy định tuyến bình thường."
+        )
+
     started_at = perf_counter()
     decision = await supervisor_llm.ainvoke([
         SystemMessage(content=prompt),
         # *history[-8:],
         *history[:],
     ])
+    print("[SUPERVISOR] RAW DECISION:", decision.model_dump())
     print("[SUPERVISOR] DECISION", decision.mode,
           f"elapsed={perf_counter() - started_at:.2f}s")
 
@@ -280,7 +334,7 @@ async def supervisor_node(state: MultiAgentState):
         decision.independent_read_only
         and all(name in READ_ONLY_AGENTS for name in required_agents)
     )
-    print("[SUPERVISOR] RAW DECISION:", decision.model_dump())
+
     print("[SUPERVISOR] REQUIRED AGENTS:", required_agents)
     print("[SUPERVISOR] AGENT TASKS:", agent_tasks)
     print("[SUPERVISOR] INDEPENDENT READ ONLY:", independent_read_only)

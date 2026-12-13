@@ -12,7 +12,7 @@ from langgraph.prebuilt import ToolNode, tools_condition
 from .shopping_agent_prompt import SHOPPING_AGENT_PROMPT
 from ..user_agent.user_tools.customer_session import get_account_information
 from ..customer_agent.customer_tools.customer_session import get_customer_information
-from ..product_agent.product_tools.customer_session import search_product, get_product_variants
+from ..product_agent.product_tools.customer_session import get_product_variants
 from ..branch_agent.branch_tools.customer_session import get_branch_list, get_branch_detail
 from ..order_agent.order_tools.customer_session import (
     calculate_final_price, create_order, get_order_list, get_order_detail, cancel_order,
