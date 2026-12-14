@@ -93,6 +93,7 @@ export class GetProductVariantsService {
         image: 1,
 
         'variants.sku': 1,
+        'variants.slug': 1,
         'variants.storage': 1,
         'variants.ram': 1,
         'variants.ssd': 1,
@@ -134,10 +135,14 @@ export class GetProductVariantsService {
     // 5. BUILD PRODUCT VARIANTS
     // ==========================================
     const result = matchedProducts.map((product) => ({
+      productId: product._id.toString(),
+
       productName: product.name,
 
       variants: (product.variants ?? []).map((variant) => ({
         sku: variant.sku,
+
+        variantSlug: variant.slug,
 
         // PHONE / TABLET
         ...(variant.storage
