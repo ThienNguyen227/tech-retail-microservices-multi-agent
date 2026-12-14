@@ -30,7 +30,16 @@ from .profile_agent.profile_agent_graph import (
     BUSINESS_STATE_KEYS,
 )
 from .consulting_agent.consulting_agent_graph import consulting_agent
-from .shopping_agent.shopping_agent_graph import shopping_agent
+from .shopping_agent.shopping_agent_graph import (
+    shopping_agent,
+    OrderCreateState,
+    OrderCancelState,
+    CartAddState,
+    CartUpdateState,
+    CartRemoveState,
+    CartClearState,
+    SHOPPING_BUSINESS_STATE_KEYS,
+)
 
 load_dotenv()
 
@@ -88,6 +97,14 @@ class MultiAgentState(MessagesState):
     address_update: AddressUpdateState
     address_delete: AddressTargetState
     address_set_default: AddressTargetState
+
+    # BUSINESS STATE: dùng chung với Shopping Agent.
+    order_create: OrderCreateState
+    order_cancel: OrderCancelState
+    cart_add: CartAddState
+    cart_update: CartUpdateState
+    cart_remove: CartRemoveState
+    cart_clear: CartClearState
 
 
 class ParallelAgentInput(MessagesState):
@@ -172,6 +189,12 @@ def initialize_node(state: MultiAgentState):
             key: dict(state.get(key) or {})
             for key in BUSINESS_STATE_KEYS
         },
+
+        # SHOPPING AGENT BUSINESS STATE: giữ bản nháp qua các lượt.
+        **{
+            key: deepcopy(state.get(key) or {})
+            for key in SHOPPING_BUSINESS_STATE_KEYS
+        },
     }
 
 
@@ -219,8 +242,8 @@ async def supervisor_node(state: MultiAgentState):
     print(
         "[SUPERVISOR BUSINESS STATE]:",
         {
-            key: state.get(key) or {}
-            for key in BUSINESS_STATE_KEYS
+            "profile_agent": [key for key in BUSINESS_STATE_KEYS if state.get(key)],
+            "shopping_agent": [key for key in SHOPPING_BUSINESS_STATE_KEYS if state.get(key)],
         }
     )
     
@@ -281,12 +304,43 @@ async def supervisor_node(state: MultiAgentState):
                 ensure_ascii=False
             )
             + "\nNếu khách hàng yêu cầu bổ sung, chỉnh sửa "
-            "hoặc tiếp tục nghiệp vụ đang chờ, "
+            "hoặc tiếp tục nghiệp vụ hồ sơ đang chờ, "
             "hãy chuyển đến profile_agent. "
             "Không tự thực hiện cập nhật chỉ vì "
             "tồn tại dữ liệu đang chờ. "
             "Nếu yêu cầu không liên quan, "
             "hãy định tuyến bình thường."
+        )
+
+    # Chỉ cung cấp tên nghiệp vụ và tên trường, không gửi giá trị bản nháp.
+    pending_shopping = {
+        key: list(state[key].keys())
+        for key in SHOPPING_BUSINESS_STATE_KEYS
+        if state.get(key)
+    }
+
+    if pending_shopping:
+        prompt += (
+            "\n\n# PENDING SHOPPING OPERATIONS\n"
+            + json.dumps(pending_shopping, ensure_ascii=False)
+            + "\nNếu yêu cầu mới bổ sung, chỉnh sửa hoặc tiếp tục "
+            "nghiệp vụ mua hàng, đơn hàng hoặc giỏ hàng đang chờ, "
+            "hãy chuyển đến shopping_agent. "
+            "Không tự thực hiện thao tác chỉ vì có bản nháp. "
+            "Nếu yêu cầu không liên quan, hãy định tuyến bình thường. "
+            "Nếu là nghiệp vụ mới cùng loại, mô tả rõ nhiệm vụ mới; "
+            "không mặc định đó là yêu cầu tiếp tục bản nháp cũ."
+        )
+
+    if pending_updates or pending_shopping:
+        prompt += (
+            "\n\n# PENDING OPERATION ROUTING RULES\n"
+            "Dựa vào yêu cầu mới nhất và ngữ cảnh hội thoại để xác định "
+            "đúng nghiệp vụ. Không ưu tiên Agent chỉ vì có bản nháp. "
+            "Nếu không thể xác định khách hàng muốn tiếp tục nghiệp vụ nào, "
+            "chọn CLARIFY và hỏi ngắn gọn. "
+            "Không tự gộp các nghiệp vụ đang chờ thành một kế hoạch nhiều Agent. "
+            "Không chuyển một yêu cầu tra cứu độc lập thành yêu cầu ghi dữ liệu."
         )
 
     started_at = perf_counter()

@@ -3,11 +3,12 @@ import math
 import re
 
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from langchain_core.tools import tool
 from langchain_core.messages import HumanMessage, ToolMessage
 from langgraph.prebuilt import ToolRuntime
-from langgraph.types import interrupt
+from langgraph.types import Command, interrupt
+from langgraph.errors import GraphBubbleUp
 
 from ..order_service.customer_session import (
     calculate_final_price as calculate_final_price_api,
@@ -224,8 +225,7 @@ async def calculate_final_price(
 
 
 # ==================== 2. CREATE ORDER TOOL ====================
-@tool
-async def create_order(
+async def _execute_create_order(
     fulfillmentType: Literal["HOME_DELIVERY", "STORE_PICKUP"],
     branchId: int,
     recipientName: str,
@@ -588,8 +588,7 @@ async def get_order_detail(
 
 
 # ==================== 5. CANCEL ORDER TOOL ====================
-@tool
-async def cancel_order(
+async def _execute_cancel_order(
     runtime: ToolRuntime[dict[str, str]],
     order_id: int | None = None,
     order_code: str | None = None,
@@ -665,3 +664,352 @@ async def cancel_order(
 
     print("[ORDER TOOL] CANCEL VERIFIED SUCCESS")
     return result
+
+
+# ==================== BUSINESS STATE HELPERS ====================
+ORDER_CREATE_FIELDS = (
+    "fulfillmentType", "branchId", "recipientName", "recipientPhone",
+    "addressLine", "ward", "province", "items", "paymentMethod", "couponId",
+)
+
+
+class OrderItemDraftInput(BaseModel):
+    """Cho phép lưu từng phần của một sản phẩm dự kiến đặt mua."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    sku: str | None = Field(default=None, min_length=1)
+    productName: str | None = Field(default=None, min_length=1)
+    imageUrl: str | None = None
+    quantity: int | None = Field(default=None, strict=True, ge=1, le=9007199254740991)
+
+
+def _order_state_response(runtime, name, state_key, result, *, stage="finished", draft=None):
+    update = {
+        "messages": [ToolMessage(
+            name=name,
+            tool_call_id=runtime.tool_call_id,
+            content=json.dumps(result, ensure_ascii=False, default=str),
+            artifact={"stage": stage, "result": result},
+        )]
+    }
+    if draft is not None:
+        update[state_key] = dict(draft)
+    return Command(update=update)
+
+
+def _validate_create_draft(draft):
+    if set(draft) - set(ORDER_CREATE_FIELDS):
+        return _error_response("Bản nháp chứa trường không hợp lệ.", 400)
+    if "fulfillmentType" in draft and draft["fulfillmentType"] not in ("HOME_DELIVERY", "STORE_PICKUP"):
+        return _error_response("Hình thức nhận hàng không hợp lệ.", 400)
+    if "paymentMethod" in draft and draft["paymentMethod"] not in ("COD", "MOMO", "VNPAY"):
+        return _error_response("Phương thức thanh toán không hợp lệ.", 400)
+    if "branchId" in draft and (type(draft["branchId"]) is not int or not 1 <= draft["branchId"] <= 9007199254740991):
+        return _error_response("Chi nhánh hoặc kho không hợp lệ.", 400)
+    if draft.get("fulfillmentType") == "HOME_DELIVERY" and "branchId" in draft and draft["branchId"] != 10:
+        return _error_response("Giao tận nơi sử dụng kho branchId=10.", 400)
+    for key in ("recipientName", "recipientPhone", "addressLine", "ward", "province"):
+        if key in draft and (not isinstance(draft[key], str) or not draft[key].strip()):
+            return _error_response(f"Thông tin {key} không hợp lệ.", 400)
+    if "recipientPhone" in draft and not re.fullmatch(r"[0-9]{10,11}", draft["recipientPhone"]):
+        return _error_response("Số điện thoại người nhận không hợp lệ.", 400)
+    coupon = draft.get("couponId")
+    if coupon is not None and (type(coupon) is not int or not 1 <= coupon <= 9007199254740991):
+        return _error_response("Coupon ID không hợp lệ.", 400)
+    if "items" in draft:
+        items = draft["items"]
+        if not isinstance(items, list) or not 1 <= len(items) <= 100:
+            return _error_response("Danh sách sản phẩm phải có từ 1 đến 100 phần tử.", 400)
+        try:
+            parsed = [OrderItemDraftInput.model_validate(item) for item in items]
+        except ValidationError:
+            return _error_response("Thông tin sản phẩm dự kiến không hợp lệ.", 400)
+        skus = [item.sku for item in parsed if item.sku is not None]
+        if len(skus) != len(set(skus)):
+            return _error_response("Danh sách sản phẩm có SKU bị trùng.", 400)
+    return None
+
+
+def _missing_create_fields(draft):
+    missing = [key for key in ORDER_CREATE_FIELDS if key not in draft]
+    for index, item in enumerate(draft.get("items", [])):
+        for key in ("sku", "productName", "quantity"):
+            if item.get(key) is None:
+                missing.append(f"items[{index}].{key}")
+    return missing
+
+
+def _prepared_order_response(draft, missing):
+    return {
+        "success": True,
+        "data": draft,
+        "missing_fields": missing,
+        "status_code": None,
+        "message": "Đã lưu thông tin dự kiến. Chưa thay đổi dữ liệu đơn hàng.",
+        "outcome_unknown": False,
+    }
+
+
+def _get_verified_product_metadata(runtime, sku: str):
+    """Lấy tên và ảnh theo đúng SKU từ kết quả get_product_variants đã có."""
+    # Đọc cả các lượt trước của cùng hội thoại, không dừng ở HumanMessage.
+    for message in reversed(runtime.state.get("messages", [])):
+        if (
+            not isinstance(message, ToolMessage)
+            or message.name != "get_product_variants"
+            or getattr(message, "status", None) == "error"
+        ):
+            continue
+        try:
+            result = json.loads(message.content)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(result, dict) or result.get("success") is not True:
+            continue
+        data = result.get("data")
+        if not isinstance(data, dict) or not isinstance(data.get("products"), list):
+            continue
+
+        matches = []
+        for product in data["products"]:
+            if not isinstance(product, dict) or not isinstance(product.get("variants"), list):
+                continue
+            for variant in product["variants"]:
+                if isinstance(variant, dict) and variant.get("sku") == sku:
+                    matches.append((product, variant))
+
+        if not matches:
+            continue
+        # Không chọn tùy ý nếu dữ liệu trả về có nhiều biến thể trùng SKU.
+        if len(matches) != 1:
+            return None
+        product, variant = matches[0]
+        name = product.get("productName")
+        if not isinstance(name, str) or not name.strip():
+            return None
+        metadata = {"productName": name.strip()}
+        image = variant.get("imageUrl")
+        if isinstance(image, str) and image.strip():
+            metadata["imageUrl"] = image.strip()
+        return metadata
+    return None
+
+
+def _enrich_order_items(runtime, items):
+    """Bổ sung metadata từ Tool, không tự tạo SKU hay số lượng."""
+    enriched = []
+    for item in items:
+        item = dict(item)
+        sku = item.get("sku")
+        if sku:
+            metadata = _get_verified_product_metadata(runtime, sku)
+            # Khi đã có SKU, không tin tên/ảnh do LLM tự điền hoặc của SKU cũ.
+            item.pop("productName", None)
+            item.pop("imageUrl", None)
+            if metadata is not None:
+                item.update(metadata)
+            else:
+                print("[ORDER TOOL] PRODUCT METADATA NOT VERIFIED:", sku)
+                # Thiếu productName sẽ được missing_fields báo và Graph chặn.
+        enriched.append(item)
+    return enriched
+
+
+# ==================== PUBLIC PREPARE ORDER TOOL ====================
+@tool
+async def prepare_order(
+    runtime: ToolRuntime[dict[str, str]],
+    fulfillmentType: Literal["HOME_DELIVERY", "STORE_PICKUP"] | None = None,
+    branchId: int | None = None,
+    recipientName: str | None = None,
+    recipientPhone: str | None = None,
+    addressLine: str | None = None,
+    ward: str | None = None,
+    province: str | None = None,
+    items: list[OrderItemDraftInput] | None = None,
+    paymentMethod: Literal["COD", "MOMO", "VNPAY"] | None = None,
+    couponId: int | None = None,
+    without_coupon: bool = False,
+):
+    """Lưu bản nháp đặt hàng vào order_create, kể cả khi chưa đủ thông tin.
+
+    Gọi khi có thông tin đặt hàng mới đã xác định, trước khi hỏi phần còn thiếu.
+    Chỉ truyền trường mới hoặc thay đổi; các trường không truyền được giữ nguyên.
+    Nếu truyền items, gửi toàn bộ danh sách dự kiến (kể cả item cần giữ), không nối.
+    Có thể lưu item chưa đủ trường. Với SKU đã chọn, chỉ cần truyền SKU và
+    số lượng đã xác định. Tool tự lấy productName và imageUrl từ kết quả
+    get_product_variants đã có theo SKU, kể cả ở lượt trước. Nếu không tìm
+    thấy dữ liệu đã xác minh, tra cứu lại trước khi tạo đơn.
+    Không mặc định số lượng đặt mua, không tự chọn chi nhánh, thanh toán, coupon.
+    couponId là ID khách chọn; without_coupon=True khi khách chọn không dùng.
+    Không truyền cả hai. Chưa chọn coupon thì không truyền trường nào.
+    HOME_DELIVERY dùng branchId=10; STORE_PICKUP dùng chi nhánh đã xác minh.
+    Khi đổi hình thức nhận hoặc chi nhánh nhận, phải xác định lại địa chỉ.
+    Trả về bản nháp và missing_fields. Không gọi API ghi, không HITL, không tạo đơn.
+    """
+    def respond(result, *, stage="finished", draft=None):
+        return _order_state_response(runtime, "prepare_order", "order_create", result,
+                                     stage=stage, draft=draft)
+
+    context = runtime.context or {}
+    user_id = context.get("user_id")
+    access_token = context.get("access_token")
+    if not isinstance(user_id, str) or not user_id.strip():
+        return respond(_error_response("Không xác định được tài khoản.", 401))
+    if not isinstance(access_token, str) or not access_token.strip():
+        return respond(_error_response("Access Token không hợp lệ.", 401))
+
+    draft = dict(runtime.state.get("order_create") or {})
+    changes = {key: value.strip() if isinstance(value, str) else value
+               for key, value in {
+                   "fulfillmentType": fulfillmentType, "branchId": branchId,
+                   "recipientName": recipientName, "recipientPhone": recipientPhone,
+                   "addressLine": addressLine, "ward": ward, "province": province,
+                   "paymentMethod": paymentMethod, "couponId": couponId,
+               }.items() if value is not None}
+    if items is not None:
+        changes["items"] = [item.model_dump(exclude_none=True) for item in items]
+    if without_coupon:
+        if couponId is not None:
+            return respond(_error_response("Không thể vừa chọn coupon vừa không dùng coupon.", 400))
+        changes["couponId"] = None
+
+    if not changes:
+        return respond(_error_response("Chưa cung cấp thông tin cần lưu.", 400))
+
+    # Không dùng lại địa chỉ/kho cũ khi hình thức nhận hàng thay đổi.
+    if ("fulfillmentType" in changes
+            and changes["fulfillmentType"] != draft.get("fulfillmentType")):
+        for key in ("branchId", "addressLine", "ward", "province"):
+            draft.pop(key, None)
+    effective_type = changes.get("fulfillmentType", draft.get("fulfillmentType"))
+    if ("branchId" in changes and changes["branchId"] != draft.get("branchId")
+            and effective_type != "HOME_DELIVERY"):
+        for key in ("addressLine", "ward", "province"):
+            draft.pop(key, None)
+
+    draft.update(changes)
+    if draft.get("fulfillmentType") == "HOME_DELIVERY":
+        draft.setdefault("branchId", 10)
+    error = _validate_create_draft(draft)
+    if error is not None:
+        return respond(error)
+
+    # Bổ sung cả item mới lẫn item đang lưu từ lượt trước.
+    if "items" in draft:
+        draft["items"] = _enrich_order_items(runtime, draft["items"])
+
+    return respond(_prepared_order_response(draft, _missing_create_fields(draft)),
+                   stage="prepared", draft=draft)
+
+
+# ==================== PUBLIC CREATE ORDER TOOL ====================
+@tool
+async def create_order(runtime: ToolRuntime[dict[str, str]]):
+    """Tạo đơn hàng từ bản nháp order_create đã được lưu bằng prepare_order.
+
+    Không nhận bất kỳ tham số nghiệp vụ nào. Không dùng để lưu thông tin mới.
+    Chỉ gọi khi khách muốn đặt hàng và bản nháp đã đủ, đúng lựa chọn của khách.
+    Trước khi gọi phải xác minh tồn kho, người nhận và báo giá phù hợp trong
+    lượt hiện tại theo workflow. Thiếu dữ liệu thì dùng prepare_order trước.
+    Tool kiểm tra bản nháp, báo giá, thực hiện HITL, gọi API và xác minh kết quả.
+    Không tự xác nhận, không tự động thử lại khi lỗi hoặc khách từ chối.
+    """
+    def respond(result, *, stage="finished", draft=None):
+        return _order_state_response(runtime, "create_order", "order_create", result,
+                                     stage=stage, draft=draft)
+
+    context = runtime.context or {}
+    user_id = context.get("user_id")
+    access_token = context.get("access_token")
+    if not isinstance(user_id, str) or not user_id.strip():
+        return respond(_error_response("Không xác định được tài khoản.", 401))
+    if not isinstance(access_token, str) or not access_token.strip():
+        return respond(_error_response("Access Token không hợp lệ.", 401))
+
+    draft = dict(runtime.state.get("order_create") or {})
+    error = _validate_create_draft(draft)
+    if error is not None:
+        return respond(error)
+    missing = _missing_create_fields(draft)
+    if missing:
+        return respond({**_error_response("Thông tin đặt hàng chưa đầy đủ.", 400),
+                        "missing_fields": missing})
+    try:
+        payload = dict(draft)
+        payload["items"] = [OrderItemInput.model_validate(item) for item in draft["items"]]
+    except ValidationError:
+        return respond(_error_response("Thông tin sản phẩm đặt hàng không hợp lệ.", 400))
+
+    try:
+        result = await _execute_create_order(runtime=runtime, **payload)
+    except GraphBubbleUp:
+        raise
+    except Exception as exc:
+        print("[ORDER TOOL] CREATE EXECUTION ERROR", type(exc).__name__)
+        return respond(_error_response("Chưa xác minh được kết quả đặt hàng.", 502, True), draft={})
+    return respond(result, draft=draft if result.get("cancelled") is True else {})
+
+
+# ==================== PUBLIC CANCEL ORDER TOOL ====================
+@tool
+async def cancel_order(
+    runtime: ToolRuntime[dict[str, str]],
+    mode: Literal["prepare", "execute"],
+    order_id: int | None = None,
+    order_code: str | None = None,
+):
+    """Hủy đúng một đơn hàng theo Business State.
+
+    prepare: lưu order_id hoặc order_code đã xác định, không truyền cả hai.
+    Chỉ lưu bản nháp, chưa hủy đơn. Khi đổi định danh, thay thế định danh cũ.
+    execute: chỉ truyền mode, tra cứu lại đơn, xác minh quyền sở hữu và trạng thái
+    chờ xác nhận (1), HITL rồi gọi API. Không tự chọn đơn hoặc thử lại.
+    """
+    def respond(result, *, stage="finished", draft=None):
+        return _order_state_response(runtime, "cancel_order", "order_cancel", result,
+                                     stage=stage, draft=draft)
+
+    _, _, error = _get_order_auth(runtime)
+    if error is not None:
+        return respond(error)
+    draft = dict(runtime.state.get("order_cancel") or {})
+
+    if mode == "prepare":
+        order_id, order_code, error = _validate_order_identifier(order_id, order_code)
+        if error is not None:
+            return respond(error)
+        draft = {"order_id": order_id} if order_id is not None else {"order_code": order_code}
+        return respond(_prepared_order_response(draft, []), stage="prepared", draft=draft)
+
+    if mode != "execute":
+        return respond(_error_response("Chế độ thực hiện không hợp lệ.", 400))
+    if order_id is not None or order_code is not None:
+        supplied_id, supplied_code, error = _validate_order_identifier(
+            order_id, order_code
+        )
+
+        if error is not None:
+            return respond(error)
+
+        if (
+            supplied_id != draft.get("order_id")
+            or supplied_code != draft.get("order_code")
+        ):
+            return respond(_error_response(
+                "Thông tin đơn hàng không khớp với bản nháp.", 400
+            ))
+    if set(draft) - {"order_id", "order_code"}:
+        return respond(_error_response("Bản nháp chứa trường không hợp lệ.", 400))
+    order_id, order_code, error = _validate_order_identifier(draft.get("order_id"), draft.get("order_code"))
+    if error is not None:
+        return respond(error)
+
+    try:
+        result = await _execute_cancel_order(runtime=runtime, order_id=order_id, order_code=order_code)
+    except GraphBubbleUp:
+        raise
+    except Exception as exc:
+        print("[ORDER TOOL] CANCEL EXECUTION ERROR", type(exc).__name__)
+        return respond(_error_response("Chưa xác minh được kết quả hủy đơn hàng.", 502, True), draft={})
+    return respond(result, draft=draft if result.get("cancelled") is True else {})

@@ -1,6 +1,11 @@
+import json
+from typing import Literal
+
+from langchain_core.messages import ToolMessage
 from langchain_core.tools import tool
 from langgraph.prebuilt import ToolRuntime
-from langgraph.types import interrupt
+from langgraph.types import Command, interrupt
+from langgraph.errors import GraphBubbleUp
 
 from ..cart_service.customer_session import (
     get_cart as get_cart_api,
@@ -224,8 +229,7 @@ async def get_cart(runtime: ToolRuntime[dict[str, str]]):
 
 
 # ==================== 2. ADD CART ITEM TOOL ====================
-@tool
-async def add_cart_item(
+async def _execute_add_cart_item(
     runtime: ToolRuntime[dict[str, str]],
     product_id: str,
     sku: str,
@@ -375,8 +379,7 @@ async def add_cart_item(
 
 
 # ==================== 3. UPDATE CART QUANTITY TOOL ====================
-@tool
-async def update_cart_quantity(
+async def _execute_update_cart_quantity(
     runtime: ToolRuntime[dict[str, str]],
     sku: str,
     quantity: int,
@@ -481,8 +484,7 @@ async def update_cart_quantity(
 
 
 # ==================== 4. REMOVE CART ITEM TOOL ====================
-@tool
-async def remove_cart_item(
+async def _execute_remove_cart_item(
     runtime: ToolRuntime[dict[str, str]],
     sku: str,
 ):
@@ -553,8 +555,7 @@ async def remove_cart_item(
 
 
 # ==================== 5. CLEAR CART TOOL ====================
-@tool
-async def clear_cart(
+async def _execute_clear_cart(
     runtime: ToolRuntime[dict[str, str]],
 ):
     """
@@ -612,4 +613,333 @@ async def clear_cart(
             and cart["totalPrice"] == 0
         ),
         "Xóa toàn bộ giỏ hàng thành công.",
+    )
+
+# ==================== BUSINESS STATE HELPERS ====================
+def _cart_state_response(runtime, name, state_key, result, *, stage="finished", draft=None):
+    update = {
+        "messages": [
+            ToolMessage(
+                name=name,
+                tool_call_id=runtime.tool_call_id,
+                content=json.dumps(result, ensure_ascii=False, default=str),
+                artifact={"stage": stage, "result": result},
+            )
+        ]
+    }
+    if draft is not None:
+        update[state_key] = dict(draft)
+    return Command(update=update)
+
+
+def _validate_draft_fields(payload):
+    for key, value in payload.items():
+        if key == "quantity":
+            if not _validate_quantity(value):
+                return _error_response("Số lượng sản phẩm không hợp lệ.", 400)
+        elif key == "price":
+            if type(value) is not int or value < 0:
+                return _error_response("Giá sản phẩm không hợp lệ.", 400)
+        elif key == "requested":
+            if value is not True:
+                return _error_response("Chưa có yêu cầu xóa toàn bộ giỏ hàng.", 400)
+        elif not _validate_string(value):
+            return _error_response("Thông tin sản phẩm không hợp lệ.", 400)
+    return None
+
+
+async def _run_cart_tool(
+    runtime, name, state_key, mode, fields, required_fields, execute,
+    *, identity_fields=(), default_quantity=False,
+):
+    def respond(result, *, stage="finished", draft=None):
+        return _cart_state_response(
+            runtime, name, state_key, result, stage=stage, draft=draft,
+        )
+
+    _, _, error = _get_auth(runtime)
+    if error:
+        return respond(error)
+
+    draft = dict(runtime.state.get(state_key) or {})
+    changes = {
+        key: value.strip() if isinstance(value, str) else value
+        for key, value in fields.items()
+        if value is not None
+    }
+
+    if mode == "prepare":
+        if not changes:
+            return respond(_error_response("Chưa cung cấp thông tin cần lưu.", 400))
+
+        error = _validate_draft_fields(changes)
+        if error:
+            return respond(error)
+
+        # Không mang dữ liệu của SKU/sản phẩm cũ sang sản phẩm mới.
+        if any(
+            key in changes and key in draft and changes[key] != draft[key]
+            for key in identity_fields
+        ):
+            draft = {}
+
+        draft.update(changes)
+        if default_quantity:
+            draft.setdefault("quantity", 1)
+
+        if set(draft) - set(required_fields):
+            return respond(_error_response("Bản nháp chứa trường không hợp lệ.", 400))
+
+        error = _validate_draft_fields(draft)
+        if error:
+            return respond(error)
+
+        missing = [key for key in required_fields if key not in draft]
+        return respond({
+            "success": True,
+            "data": draft,
+            "missing_fields": missing,
+            "status_code": None,
+            "message": "Đã lưu thông tin dự kiến. Chưa thay đổi giỏ hàng.",
+            "outcome_unknown": False,
+        }, stage="prepared", draft=draft)
+
+    if mode != "execute":
+        return respond(_error_response("Chế độ thực hiện không hợp lệ.", 400))
+
+    if changes:
+        return respond(_error_response("Chế độ execute không nhận dữ liệu mới.", 400))
+
+    if set(draft) - set(required_fields):
+        return respond(_error_response("Bản nháp chứa trường không hợp lệ.", 400))
+
+    missing = [key for key in required_fields if key not in draft]
+    if missing:
+        return respond({
+            **_error_response("Thông tin dự kiến chưa đầy đủ.", 400),
+            "missing_fields": missing,
+        })
+
+    error = _validate_draft_fields(draft)
+    if error:
+        return respond(error)
+
+    try:
+        result = await execute(
+            runtime,
+            **{key: value for key, value in draft.items() if key != "requested"},
+        )
+    except GraphBubbleUp:
+        # interrupt/resume của LangGraph phải được truyền ra ngoài.
+        raise
+    except Exception as exc:
+        print("[CART TOOL] EXECUTION ERROR", name, type(exc).__name__)
+        return respond(
+            _error_response("Chưa xác minh được kết quả thao tác.", 502, True),
+            draft={},
+        )
+
+    # Giữ bản nháp nếu khách từ chối HITL; không tự thực hiện lại.
+    # Các kết quả execute còn lại xóa bản nháp, kể cả kết quả chưa rõ.
+    return respond(result, draft=draft if result.get("cancelled") is True else {})
+
+
+# ==================== VERIFIED PRODUCT METADATA ====================
+def _get_verified_cart_product(runtime, sku: str):
+    """Lấy metadata theo SKU từ kết quả get_product_variants trong hội thoại."""
+    for message in reversed(runtime.state.get("messages", [])):
+        if (
+            not isinstance(message, ToolMessage)
+            or message.name != "get_product_variants"
+            or getattr(message, "status", None) == "error"
+        ):
+            continue
+        try:
+            result = json.loads(message.content)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(result, dict) or result.get("success") is not True:
+            continue
+        data = result.get("data")
+        if not isinstance(data, dict) or not isinstance(data.get("products"), list):
+            continue
+
+        matches = []
+        for product in data["products"]:
+            if not isinstance(product, dict) or not isinstance(product.get("variants"), list):
+                continue
+            for variant in product["variants"]:
+                if isinstance(variant, dict) and variant.get("sku") == sku:
+                    matches.append((product, variant))
+
+        if not matches:
+            continue
+        if len(matches) != 1:
+            return None, _error_response("Có nhiều biến thể trùng SKU.", 409)
+
+        product, variant = matches[0]
+        metadata = {
+            "product_id": product.get("productId"),
+            "sku": sku,
+            "variant_slug": variant.get("variantSlug"),
+            "product_name": product.get("productName"),
+            "image_url": variant.get("imageUrl"),
+        }
+        missing = [key for key, value in metadata.items() if not _validate_string(value)]
+        price = variant.get("price")
+        # Giá VND phải là số nguyên không âm; không làm tròn giá lẻ.
+        if type(price) not in (int, float) or not 0 <= price <= 9007199254740991 or price != int(price):
+            missing.append("price")
+        if missing:
+            return None, {
+                **_error_response("Dữ liệu biến thể từ Product Service chưa đầy đủ hoặc không hợp lệ.", 502),
+                "missing_fields": missing,
+            }
+        metadata = {key: value.strip() for key, value in metadata.items()}
+        metadata["price"] = int(price)
+        return metadata, None
+
+    return None, _error_response(
+        "Chưa có dữ liệu biến thể đã xác minh cho SKU này. Cần tra cứu lại sản phẩm.", 400,
+    )
+
+
+# ==================== PUBLIC CART MUTATION TOOLS ====================
+@tool
+async def add_cart_item(
+    runtime: ToolRuntime[dict[str, str]],
+    mode: Literal["prepare", "execute"],
+    product_id: str | None = None,
+    sku: str | None = None,
+    variant_slug: str | None = None,
+    product_name: str | None = None,
+    image_url: str | None = None,
+    quantity: int | None = None,
+    price: int | None = None,
+):
+    """Thêm một biến thể sản phẩm vào giỏ hàng.
+    prepare: chỉ cần SKU đã chọn và số lượng (mặc định 1 khi khách chưa nêu).
+    Tool tự lấy product_id, variant_slug, product_name, image_url và price
+    từ get_product_variants theo đúng SKU, kể cả kết quả ở lượt trước.
+    Các tham số metadata cũ được giữ để tương thích, không dùng làm nguồn dữ liệu.
+    Prepare chỉ lưu cart_add, không gọi API ghi hoặc HITL.
+    execute: chỉ truyền mode; đọc bản nháp đã xác minh, HITL, gọi API và
+    kiểm tra kết quả. Không tự tạo dữ liệu hoặc tự động thử lại.
+    """
+    def respond(error):
+        return _cart_state_response(runtime, "add_cart_item", "cart_add", error)
+
+    _, _, error = _get_auth(runtime)
+    if error:
+        return respond(error)
+
+    required_fields = (
+        "product_id", "sku", "variant_slug", "product_name", "image_url", "quantity", "price",
+    )
+    supplied = {
+        "product_id": product_id,
+        "sku": sku,
+        "variant_slug": variant_slug,
+        "product_name": product_name,
+        "image_url": image_url,
+        "quantity": quantity,
+        "price": price,
+    }
+    draft = runtime.state.get("cart_add") or {}
+
+    if mode == "prepare":
+        # Không tin metadata do LLM cung cấp. SKU là khóa tra cứu duy nhất.
+        if sku is None and quantity is not None:
+            sku = draft.get("sku")
+        if not _validate_string(sku):
+            return respond(_error_response("Chưa xác định SKU của biến thể cần thêm.", 400))
+        if quantity is not None and not _validate_quantity(quantity):
+            return respond(_error_response("Số lượng sản phẩm không hợp lệ.", 400))
+        metadata, error = _get_verified_cart_product(runtime, sku.strip())
+        if error:
+            return respond(error)
+        # Giữ số lượng đã chọn khi tiếp tục cùng SKU; SKU mới mặc định 1.
+        if quantity is None:
+            quantity = draft.get("quantity", 1) if draft.get("sku") == metadata["sku"] else 1
+        fields = {**metadata, "quantity": quantity}
+
+    elif mode == "execute":
+        # Giữ hợp đồng execute hiện có: chỉ nhận mode, không cập nhật bản nháp.
+        if any(value is not None for value in supplied.values()):
+            return respond(_error_response("Chế độ execute không nhận dữ liệu mới.", 400))
+        fields = {}
+        if all(key in draft for key in required_fields):
+            if not _validate_string(draft["sku"]):
+                return respond(_error_response("SKU không hợp lệ.", 400))
+            metadata, error = _get_verified_cart_product(runtime, draft["sku"])
+            if error:
+                return respond(error)
+            if any(draft.get(key) != value for key, value in metadata.items()):
+                return respond(_error_response(
+                    "Thông tin sản phẩm trong bản nháp không khớp dữ liệu đã xác minh. Cần lưu lại trước khi thêm vào giỏ hàng.", 400,
+                ))
+    else:
+        return respond(_error_response("Chế độ thực hiện không hợp lệ.", 400))
+
+    return await _run_cart_tool(
+        runtime, "add_cart_item", "cart_add", mode, fields,
+        required_fields, _execute_add_cart_item,
+        identity_fields=("product_id", "sku", "variant_slug"),
+        default_quantity=True,
+    )
+
+@tool
+async def update_cart_quantity(
+    runtime: ToolRuntime[dict[str, str]],
+    mode: Literal["prepare", "execute"],
+    sku: str | None = None,
+    quantity: int | None = None,
+):
+    """Cập nhật số lượng một SKU trong giỏ hàng.
+    prepare: lưu SKU đã xác minh qua get_cart và số lượng CUỐI CÙNG,
+    nguyên dương. Nếu tăng/giảm, tính từ giỏ hiện tại; không mặc định 1.
+    execute: chỉ truyền mode, dùng bản nháp để HITL, gọi API và xác minh.
+    Không tự động thử lại; giảm về 0 dùng remove_cart_item nếu ý định rõ.
+    """
+    return await _run_cart_tool(
+        runtime, "update_cart_quantity", "cart_update", mode,
+        {"sku": sku, "quantity": quantity},
+        ("sku", "quantity"), _execute_update_cart_quantity,
+        identity_fields=("sku",),
+    )
+
+
+@tool
+async def remove_cart_item(
+    runtime: ToolRuntime[dict[str, str]],
+    mode: Literal["prepare", "execute"],
+    sku: str | None = None,
+):
+    """Xóa toàn bộ số lượng của đúng một SKU khỏi giỏ hàng.
+    prepare: lưu SKU chính xác đã xác minh qua get_cart.
+    execute: chỉ truyền mode, dùng bản nháp để HITL, gọi API và xác minh.
+    Không dùng để giảm số lượng, không tự động thử lại.
+    """
+    return await _run_cart_tool(
+        runtime, "remove_cart_item", "cart_remove", mode,
+        {"sku": sku}, ("sku",), _execute_remove_cart_item,
+        identity_fields=("sku",),
+    )
+
+
+@tool
+async def clear_cart(
+    runtime: ToolRuntime[dict[str, str]],
+    mode: Literal["prepare", "execute"],
+):
+    """Xóa toàn bộ giỏ hàng khi khách yêu cầu rõ ràng.
+    prepare: lưu ý định xóa toàn bộ, không gọi API ghi hay HITL.
+    execute: chỉ truyền mode, đọc ý định đã lưu, HITL rồi gọi API và xác minh.
+    Tra cứu get_cart trước; nếu giỏ trống thì không cần thực thi.
+    Không tự động xóa giỏ hoặc tự động thử lại.
+    """
+    return await _run_cart_tool(
+        runtime, "clear_cart", "cart_clear", mode,
+        {"requested": True} if mode == "prepare" else {},
+        ("requested",), _execute_clear_cart,
     )
