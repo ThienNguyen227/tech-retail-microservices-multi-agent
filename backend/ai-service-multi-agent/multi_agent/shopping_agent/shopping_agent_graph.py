@@ -1,6 +1,9 @@
 import os
 import json
+import re
+import unicodedata
 from uuid import uuid4
+from types import SimpleNamespace
 from typing import Literal, TypedDict
 
 from dotenv import load_dotenv
@@ -15,7 +18,9 @@ from ..customer_agent.customer_tools.customer_session import get_customer_inform
 from ..product_agent.product_tools.customer_session import get_product_variants
 from ..branch_agent.branch_tools.customer_session import get_branch_list, get_branch_detail
 from ..order_agent.order_tools.customer_session import (
-    calculate_final_price, prepare_order, create_order, get_order_list, get_order_detail, cancel_order,
+    calculate_final_price, create_order, get_order_list, get_order_detail, cancel_order,
+    order_user_choices, order_options, order_address, order_recipient_patch,
+    order_read_data, _explicit_quantities, _human_and_previous,
 )
 from ..inventory_agent.inventory_tools.customer_session import check_stock_availability
 from ..promotion_agent.promotion_tools.customer_session import get_all_coupons
@@ -42,10 +47,9 @@ llm = ChatOllama(
 
 tools = [
     get_account_information, get_customer_information,
-    # search_product, 
     get_product_variants,
     get_branch_list, get_branch_detail,
-    get_all_coupons, calculate_final_price, prepare_order, create_order,
+    get_all_coupons, calculate_final_price, create_order,
     get_order_list, get_order_detail, cancel_order,
     check_stock_availability,
     get_cart, add_cart_item, update_cart_quantity, remove_cart_item, clear_cart,
@@ -54,7 +58,8 @@ llm_with_tools = llm.bind_tools(tools)
 CART_MUTATION_TOOLS = {
     "add_cart_item", "update_cart_quantity", "remove_cart_item", "clear_cart",
 }
-MUTATION_TOOLS = {"prepare_order", "create_order", "cancel_order"} | CART_MUTATION_TOOLS
+MUTATION_TOOLS = {"create_order", "cancel_order"} | CART_MUTATION_TOOLS
+MAX_TOOL_ROUNDS = 14  # Nghiệp vụ đặt hàng có nhiều bước đọc/prepare hơn Profile Agent.
 
 # 2. State và Runtime Context
 
@@ -82,6 +87,7 @@ class OrderCreateState(TypedDict, total=False):
 
     paymentMethod: Literal["COD", "MOMO", "VNPAY"]
     couponId: int | None
+    coupon_requested: bool
 
 
 # ORDER CANCEL STATE
@@ -148,10 +154,16 @@ SHOPPING_BUSINESS_STATE_KEYS = [
 ]
 
 # 3. Helper xử lý Message và Debug Log
-# Log đầy đủ dữ liệu nghiệp vụ để debug local. Không dùng trên production.
+# Log debug: che thông tin người nhận và địa chỉ. Vẫn cần cấu hình log khi production.
 def _debug_log(label, value):
+    def redact(obj):
+        if isinstance(obj, dict):
+            return {k: ("***" if k in {"recipientName", "recipientPhone", "addressLine", "ward", "province", "access_token"} else redact(v)) for k,v in obj.items()}
+        if isinstance(obj, list):
+            return [redact(v) for v in obj]
+        return obj
     print(f"[SHOPPING AGENT] {label}: " + json.dumps(
-        value, ensure_ascii=False, indent=2, default=str,
+        redact(value), ensure_ascii=False, indent=2, default=str,
     ))
 
 
@@ -165,6 +177,9 @@ def _log_tool_calls(label, calls):
 def _log_mutation_result(message: ToolMessage):
     result = parse_tool_result(message)
     artifact = message.artifact
+    if getattr(message, "status", None) == "error":
+        # Không in token hoặc dữ liệu cá nhân vào log production.
+        print("[SHOPPING AGENT] TOOL VALIDATION/EXECUTION ERROR:", message.name)
     summary = {
         "tool": message.name,
         "stage": artifact.get("stage") if isinstance(artifact, dict) else None,
@@ -317,7 +332,7 @@ def handle_mutation_result(message: ToolMessage):
 
 
 # 5. Kiểm tra báo giá trước create_order()
-# Đọc bản nháp từ State; prepare_order không yêu cầu báo giá.
+# Đọc bản nháp từ State; mode prepare không yêu cầu báo giá.
 def price_item_quantities(items):
     if not isinstance(items, list) or not 1 <= len(items) <= 100:
         return None
@@ -466,7 +481,13 @@ def required_order_reads(state, draft, quantities):
         if data is None or type(data.get("available")) is not bool:
             return "Chưa xác minh được tồn kho cho đơn hàng hiện tại."
         if data["available"] is not True:
-            return "Chi nhánh đã chọn không đủ hàng cho đơn hàng hiện tại."
+            return (
+                f"Chi nhánh có ID {draft['branchId']} "
+                "không đủ hàng cho đơn hàng hiện tại.\n\n"
+                "Bạn muốn chọn chi nhánh khác, "
+                "thay đổi số lượng hay kiểm tra tồn kho "
+                "tại các chi nhánh còn lại?"
+            )
     else:
         pending.append(make_tool_call("check_stock_availability", stock_args))
 
@@ -481,9 +502,9 @@ def required_order_reads(state, draft, quantities):
 
 
 def prepare_create_order(state: ShoppingAgentState, call):
-    # create_order không nhận tham số nghiệp vụ; chỉ đọc bản nháp.
-    if call["args"]:
-        return "Vui lòng lưu thông tin đặt hàng bằng prepare_order trước khi tạo đơn."
+    # Execute không nhận tham số nghiệp vụ; chỉ đọc bản nháp.
+    if call["args"] != {"mode": "execute"}:
+        return "Vui lòng lưu thông tin bằng create_order(mode=prepare) trước khi tạo đơn."
 
     draft = state.get("order_create") or {}
     issues = order_draft_issues(draft)
@@ -495,8 +516,8 @@ def prepare_create_order(state: ShoppingAgentState, call):
         return "Thông tin SKU hoặc số lượng chưa đầy đủ hoặc không hợp lệ."
     coupon_id = draft["couponId"]
 
-    # Chỉ dispatch các Tool đọc còn thiếu. Không tự tạo đơn sau khi tra cứu.
-    # LLM phải đối chiếu kết quả mới với bản nháp và yêu cầu create_order lại.
+    # Chỉ dispatch các Tool đọc còn thiếu. Lượt kế tiếp trong Graph kiểm tra lại
+    # điều kiện; execute luôn đi qua ToolNode và HITL.
     reads = required_order_reads(state, draft, quantities)
     if reads:
         return reads
@@ -609,13 +630,399 @@ def continue_prepared_cart_add(state: ShoppingAgentState, message: ToolMessage):
     return {"messages": [tool_response([call])]}
 
 
+# 7. Guard nhỏ trước ToolNode (không có LLM Reviewer)
+ORDER_FIELDS = set(ORDER_CREATE_REQUIRED) | {"mode", "without_coupon", "reset_draft", "coupon_requested", "clear_branch", "clear_payment"}
+ITEM_FIELDS = {"sku", "productName", "imageUrl", "quantity"}
+
+
+def normalize_order_call(call):
+    """Loại placeholder trống, chuẩn hóa ID số; không tự điền nghiệp vụ."""
+    raw = call["args"]
+    if not isinstance(raw, dict) or set(raw) - ORDER_FIELDS:
+        raise ValueError("Tham số create_order không được hỗ trợ.")
+    args = {k: v.strip() if isinstance(v, str) else v for k, v in raw.items()
+            if v is not None and not (isinstance(v, str) and not v.strip())}
+    if args.get("mode") not in ("prepare", "execute"):
+        raise ValueError("Phải chỉ rõ mode=prepare hoặc mode=execute.")
+    for flag in ("without_coupon", "reset_draft", "coupon_requested", "clear_branch", "clear_payment"):
+        if flag in args and type(args[flag]) is not bool:
+            raise ValueError(f"{flag} phải là boolean.")
+        if args.get(flag) is False:
+            args.pop(flag)
+    if args["mode"] == "execute":
+        if set(args) != {"mode"}:
+            raise ValueError("Execute chỉ nhận mode; dữ liệu mới phải prepare trước.")
+        return {**call, "args": args}
+    for key in ("branchId", "couponId"):
+        if key in args:
+            value = args[key]
+            if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 16:
+                value = int(value)
+            if type(value) is not int or not 1 <= value <= 9007199254740991:
+                raise ValueError(f"{key} không hợp lệ.")
+            args[key] = value
+    if "fulfillmentType" in args and args["fulfillmentType"] not in ("HOME_DELIVERY", "STORE_PICKUP"):
+        raise ValueError("fulfillmentType không hợp lệ.")
+    if "paymentMethod" in args and args["paymentMethod"] not in ("COD", "MOMO", "VNPAY"):
+        raise ValueError("paymentMethod không hợp lệ; COD là thanh toán khi nhận hàng.")
+    if args.get("without_coupon") and "couponId" in args:
+        raise ValueError("Chỉ chọn couponId hoặc without_coupon=True.")
+    if args.get("fulfillmentType") == "HOME_DELIVERY" and args.get("branchId", 10) != 10:
+        raise ValueError("HOME_DELIVERY sử dụng kho 10.")
+    for key in ("recipientName", "recipientPhone", "addressLine", "ward", "province"):
+        if key in args and not isinstance(args[key], str):
+            raise ValueError(f"{key} phải là chuỗi.")
+    if "recipientPhone" in args and not re.fullmatch(r"[0-9]{10,11}", args["recipientPhone"]):
+        raise ValueError("Số điện thoại không hợp lệ.")
+    if "items" in args:
+        if not isinstance(args["items"], list) or not 1 <= len(args["items"]) <= 100:
+            raise ValueError("items phải có từ 1 đến 100 sản phẩm.")
+        items = []
+        seen = set()
+        for raw_item in args["items"]:
+            if not isinstance(raw_item, dict) or set(raw_item) - ITEM_FIELDS:
+                raise ValueError("Thông tin item không hợp lệ.")
+            item = {k: v.strip() if isinstance(v, str) else v for k, v in raw_item.items()
+                    if v is not None and not (isinstance(v, str) and not v.strip())}
+            for key in ("sku", "productName", "imageUrl"):
+                if key in item and not isinstance(item[key], str):
+                    raise ValueError(f"{key} phải là chuỗi.")
+            if not (item.get("sku") or item.get("productName")):
+                raise ValueError("Item cần tên sản phẩm hoặc SKU đã xác minh.")
+            if "quantity" in item and (type(item["quantity"]) is not int or not 1 <= item["quantity"] <= 9007199254740991):
+                raise ValueError("quantity phải là số nguyên dương; chưa biết thì bỏ qua.")
+            if item.get("sku"):
+                if item["sku"] in seen:
+                    raise ValueError("SKU bị trùng.")
+                seen.add(item["sku"])
+            items.append(item)
+        args["items"] = items
+    if args.get("reset_draft") and not args.get("items"):
+        raise ValueError("Đơn mới cần items đã xác minh.")
+    if set(args) == {"mode"}:
+        raise ValueError("Prepare cần ít nhất một trường mới.")
+    return {**call, "args": args}
+
+
+def _plain_text(value):
+    value = unicodedata.normalize("NFKD", value.casefold().replace("đ", "d"))
+    return "".join(ch for ch in value if not unicodedata.combining(ch))
+
+
+def _latest_human_text(state):
+    for message in reversed(state["messages"]):
+        if isinstance(message, HumanMessage):
+            return message.content if isinstance(message.content, str) else ""
+    return ""
+
+
+def _explicit_direct_purchase(state):
+    """Chỉ dùng để khởi tạo tên đã xác minh, không suy đoán SKU hay lựa chọn."""
+    text = _plain_text(_latest_human_text(state)).strip()
+    if not text or "?" in text or re.search(r"\b(?:gio hang|trong gio|huy|gia bao nhieu|con hang khong|o dau|tu van|so sanh|tra cuu)\b", text):
+        return False
+    return bool(re.match(r"^(?:(?:toi|minh|em|anh|chi)\s+(?:muon|can)\s+|cho\s+(?:toi|minh|em|anh|chi)\s+)?(?:mua|dat mua|dat hang)\b", text))
+
+
+def _order_turn(state):
+    """Recognize active order continuation, not a general shopping question."""
+    if _explicit_direct_purchase(state):
+        return True
+    text = _plain_text(_latest_human_text(state)).strip()
+    task = _plain_text(state.get("task", ""))
+    if re.search(r"\b(?:huy|xoa|so sanh|gia bao nhieu|con hang khong|them vao gio)\b", text) or re.match(r"^(?:toi muon |cho toi )?(?:xem|tra cuu|hoi|kiem tra)\b", text):
+        return False
+    return bool(state.get("order_create") and (
+        order_user_choices(state["messages"]) or _explicit_quantities(SimpleNamespace(state=state))
+        or re.search(r"\b(?:dat hang|dat mua|tao don hang|mua|hoan tat don hang)\b", task))
+        and not re.search(r"\b(?:huy|xoa|them vao gio|cap nhat gio)\b", task))
+
+
+def _seed_product_call(state):
+    """Sau get_product_variants thành công, lưu tên sản phẩm chính xác bằng Tool.
+
+    Chỉ áp dụng khi có yêu cầu mua trực tiếp rõ ràng, chưa có bản nháp và
+    kết quả của lượt này khớp chính xác tên mà khách đã nêu. Không tự chọn SKU.
+    Không dựa trên Supervisor Task để suy ra ý định mua.
+    """
+    if state.get("order_create") or not _explicit_direct_purchase(state):
+        return None
+    if any(isinstance(m, AIMessage) and any(c["name"] in MUTATION_TOOLS for c in m.tool_calls)
+           for m in current_turn_messages(state)):
+        return None
+    calls = current_turn_calls(state, "get_product_variants")
+    if not calls:
+        return None
+    call = calls[-1]
+    names = call["args"].get("product_names")
+    data = verified_read_data(result_for_call(state, call))
+    products = data.get("products") if data else None
+    if not isinstance(names, list) or not names or not isinstance(products, list):
+        return None
+    text = _plain_text(_latest_human_text(state))
+    verified = []
+    for name in names:
+        if not isinstance(name, str) or not name.strip() or _plain_text(name.strip()) not in text:
+            return None
+        matches = [p["productName"].strip() for p in products if isinstance(p, dict)
+                   and isinstance(p.get("productName"), str)
+                   and p["productName"].strip().casefold() == name.strip().casefold()]
+        if len(matches) != 1 or matches[0] in verified:
+            return None
+        verified.append(matches[0])
+    return make_tool_call("create_order", {"mode": "prepare", "items": [
+        {"productName": name} for name in verified
+    ]})
+
+
+def _current_prepares(state):
+    return [c for c in current_turn_calls(state, "create_order") if c["args"].get("mode") == "prepare"]
+
+
+def _same_read(state, call):
+    # Không gọi lại cùng Tool đọc và cùng tham số trong một lượt.
+    return any(old["args"] == call["args"] for old in current_turn_calls(state, call["name"]))
+
+
+def _dispatch(name, args, label="ORDER WORKFLOW"):
+    call = make_tool_call(name, args)
+    _log_tool_calls(label, [call])
+    return {"messages": [tool_response([call])]}
+
+
+def _dispatch_batch(calls):
+    label = "ORDER HITL" if len(calls) == 1 and calls[0]["name"] == "create_order" and calls[0]["args"] == {"mode": "execute"} else "ORDER WORKFLOW READS"
+    _log_tool_calls(label, calls)
+    return {"messages": [tool_response(calls)]}
+
+
+def _order_continue_allowed(state):
+    """Do not act on an unrelated turn solely because a draft exists."""
+    text = _plain_text(_latest_human_text(state)).strip()
+    if not _order_turn(state) or not text or "?" in text:
+        return False
+    if re.search(r"\b(?:chi (?:luu|xem|hoi|tra cuu)|chua (?:muon )?(?:dat|mua|tao don|thanh toan)|khong (?:muon )?(?:dat|mua|tao don)|dung lai|tam dung|de sau|bo don|huy|xoa|doi y|chi hoi gia|kiem tra gia|kiem tra ton kho|xem gio hang)\b", text):
+        return False
+    if re.fullmatch(r"\s*(?:co|ok|dong y|xac nhan|tiep tuc)[.!]?\s*", text):
+        # A bare confirmation is not a new purchase request after cancellation/refusal.
+        _, prev = _human_and_previous(state["messages"])
+        if not re.search(r"\b(?:voucher|coupon|dat hang|don hang|tiep tuc mua)\b", prev) or re.search(r"\b(?:tu choi|da huy|thanh cong|da dat)\b", prev):
+            return False
+    return True
+
+
+def _explicit_patch(state, draft):
+    """Capture clear choices even if main LLM omits them. Single-item quantity only."""
+    choices = order_user_choices(state["messages"])
+    patch = {}
+    for key in ("fulfillmentType", "paymentMethod", "branchId", "couponId"):
+        if key in choices and choices[key] != draft.get(key):
+            patch[key] = choices[key]
+    if choices.get("without_coupon") and ("couponId" not in draft or draft["couponId"] is not None):
+        patch["without_coupon"] = True
+    if choices.get("coupon_requested") and "couponId" not in choices and not draft.get("coupon_requested"):
+        patch["coupon_requested"] = True
+    if choices.get("clear_branch") and draft.get("fulfillmentType") == "STORE_PICKUP" and draft.get("branchId"):
+        patch["clear_branch"] = True
+    if choices.get("clear_payment") and draft.get("paymentMethod"):
+        patch["clear_payment"] = True
+    # Do not select a branch for a delivery order. The tool fills warehouse 10.
+    effective = patch.get("fulfillmentType", draft.get("fulfillmentType"))
+    if effective != "STORE_PICKUP":
+        patch.pop("branchId", None)
+    items = draft.get("items") or []
+    quantities = _explicit_quantities(SimpleNamespace(state=state))
+    if len(items) == 1 and len(quantities) == 1:
+        quantity = next(iter(quantities))
+        if quantity > 0 and quantity != items[0].get("quantity"):
+            patch["items"] = [{**items[0], "quantity": quantity}]
+    return patch
+
+
+def _choice_lines(options, kind):
+    if options is None:
+        return ["Chưa đọc được danh sách từ hệ thống. Vui lòng thử lại."]
+    if not options:
+        return ["Hiện không có chi nhánh khả dụng." if kind == "branch" else "Hiện không có voucher. Bạn có muốn tiếp tục không dùng voucher không?"]
+    lines = []
+    for option in options:
+        row = option["row"]
+        label = option["label"].replace("\n", " ").replace("\r", " ")
+        if kind == "branch":
+            address = order_address(row)
+            detail = ", ".join(address[k] for k in ("addressLine", "ward", "province") if k in address)
+        else:
+            label = f"Voucher {option['id']}"
+
+            values = [
+                row.get(k) for k in (
+                    "coupon_description",
+                    "promotion_coupon_description",
+                    "coupon_code",
+                    "couponCode",
+                    "promotion_coupon_code",
+                    "code"
+                )
+            ]
+
+            detail = " – ".join(
+                dict.fromkeys(
+                    v.strip() for v in values
+                    if isinstance(v, str) and v.strip()
+                )
+            )
+        lines.append(f"- **{label}** (ID {option['id']})" + (f": {detail}" if detail else ""))
+    return lines
+
+
+def _pending_choices_response(state, draft):
+    """Deterministic questions after SKU is selected: do not let LLM omit choices."""
+    parts = []
+    items = draft.get("items") or []
+    if any(i.get("quantity") is None for i in items):
+        parts.append("Bạn muốn mua bao nhiêu sản phẩm" + (" cho từng biến thể?" if len(items) > 1 else "?"))
+    if not draft.get("fulfillmentType"):
+        parts.append("Bạn muốn giao tận nơi hay nhận tại chi nhánh?")
+    if draft.get("fulfillmentType") == "STORE_PICKUP" and not draft.get("branchId"):
+        options = order_options(state["messages"], "branch")
+        parts.append("**Chọn chi nhánh nhận hàng:**\n" + "\n".join(_choice_lines(options, "branch")))
+    if not draft.get("paymentMethod"):
+        parts.append("Bạn muốn thanh toán bằng COD (khi nhận hàng), MoMo hay VNPAY?")
+    if "couponId" not in draft:
+        if draft.get("coupon_requested"):
+            options = order_options(state["messages"], "coupon")
+            parts.append("**Chọn voucher:**\n" + "\n".join(_choice_lines(options, "coupon")))
+        else:
+            parts.append("Bạn có muốn sử dụng voucher không?")
+    return "\n\n".join(parts)
+
+
+def _continue_order(state, draft, final=False):
+    """Deterministic next steps, only for a current explicit purchase continuation.
+
+    It never writes Backend: even automated execute is a ToolNode call with HITL.
+    Unknown language/shape stays with the main LLM or asks a concrete question.
+    """
+    if not draft or not _order_continue_allowed(state):
+        return None
+    text = _plain_text(_latest_human_text(state))
+    items = draft.get("items") or []
+    if not items or not all(isinstance(i, dict) for i in items):
+        return None
+    prepares = _current_prepares(state)
+    # On a product/variant change, let the main LLM resolve the new SKU first.
+    if not prepares and re.search(r"\b(?:mau|dung luong|san pham khac|don moi|mua them)\b|\b[0-9]+\s*(?:gb|tb)\b", text):
+        return None
+    if not prepares and re.search(r"\b(?:doi|thay)\b", text) and not order_user_choices(state["messages"]):
+        return None
+    if not prepares and _explicit_direct_purchase(state):
+        return None
+    patch = _explicit_patch(state, draft)
+    if patch:
+        args = {"mode": "prepare", **patch}
+        if not any(c["args"] == args for c in prepares):
+            return _dispatch("create_order", args, "USER CHOICE PREPARE")
+    # Only continue automatically after a new successful prepare, a clear current
+    # choice, or an explicit request to complete the active purchase. Never merely
+    # because the Supervisor says "create" or an old draft is complete.
+    choices = order_user_choices(state["messages"])
+    explicit_continue = bool(re.fullmatch(r"\s*(?:co|ok|dong y|xac nhan|tiep tuc|dat hang|dat don|tao don|hoan tat don hang)[.!]?\s*", text))
+    explicit_qty = bool(_explicit_quantities(SimpleNamespace(state=state)))
+    if not (prepares or choices or explicit_qty or explicit_continue):
+        return None
+    if not all(i.get("sku") for i in items):
+        return None  # variant selection is still the LLM's job
+    # Required choice lists and profile reads can run concurrently.
+    pending = []
+    def need_list(name, kind):
+        if order_options(state["messages"], kind) is None and not current_turn_calls(state, name):
+            pending.append(make_tool_call(name, {}))
+    if draft.get("fulfillmentType") == "STORE_PICKUP" and not draft.get("branchId"):
+        need_list("get_branch_list", "branch")
+    if draft.get("coupon_requested") and "couponId" not in draft:
+        need_list("get_all_coupons", "coupon")
+    choice_question = _pending_choices_response(state, draft)
+    profile_requested = bool(re.search(r"\b(?:tu lay|tu tra cuu|lay thong tin|lay ho so|dung thong tin|dung dia chi mac dinh)\b", text))
+    if profile_requested or not choice_question:
+        for name in ("get_customer_information", "get_account_information"):
+            if not current_turn_calls(state, name):
+                pending.append(make_tool_call(name, {}))
+    if pending:
+        return _dispatch_batch(pending)
+    # A verified list may have become available after the initial explicit patch.
+    patch = order_recipient_patch(state["messages"], draft) if (profile_requested or not choice_question) else {}
+    if patch:
+        args = {"mode": "prepare", **patch}
+        if not any(c["args"] == args for c in prepares):
+            return _dispatch("create_order", args, "VERIFIED RECIPIENT PREPARE")
+    if choice_question:
+        return final_response(choice_question)
+    issues = order_draft_issues(draft)
+    if issues:
+        # If API failed, do not ask the user to compensate for a failed read.
+        for name in ("get_customer_information", "get_account_information"):
+            if current_turn_calls(state, name) and order_read_data(state["messages"], name, True) is None:
+                return final_response("Chưa tra cứu được thông tin người nhận. Vui lòng thử lại.")
+        return None  # main LLM can resolve absent profile/address fields via real tools
+    if any(c["args"].get("mode") == "execute" for c in current_turn_calls(state, "create_order")):
+        return None
+    # Never advance a stale draft on an unresolved request to change choices.
+    if re.search(r"\b(?:doi|thay)\s+(?:chi nhanh|voucher|coupon|phuong thuc thanh toan|hinh thuc nhan)\b", text) and not choices:
+        return final_response("Bạn muốn thay đổi sang lựa chọn nào? Vui lòng chọn cụ thể trước khi đặt hàng.")
+    checked = prepare_create_order(state, make_tool_call("create_order", {"mode": "execute"}))
+    if isinstance(checked, str):
+        return final_response(checked)
+    return _dispatch_batch(checked)
+
+
+def _final_order_question(state, response):
+    continued = _continue_order(state, state.get("order_create") or {}, final=True)
+    if continued is not None:
+        return continued
+    return {"messages": [response]}
+
+
+def _cancel_target_confirmed(state, draft):
+    """Only auto-forward when the user identifies the prepared order.
+
+    The Tool still checks ownership and status before HITL; never call API here.
+    """
+    text, previous = _human_and_previous(state["messages"])
+    if "?" in text or re.search(r"\b(?:khong huy|chua huy|dung huy|cach huy|the nao)\b", text):
+        return False
+    explicit_cancel = bool(re.search(r"\bhuy\b", text))
+    choosing_cancel_target = bool(re.search(r"\b(?:chon|don nao|ma don)\b", previous) and re.search(r"\bhuy\b", previous))
+    if not (explicit_cancel or choosing_cancel_target):
+        return False
+    code = draft.get("order_code")
+    ident = draft.get("order_id")
+    if isinstance(code, str) and code and re.search(r"(?<!\w)" + re.escape(_plain_text(code)) + r"(?!\w)", text):
+        return True
+    if type(ident) is int and re.search(rf"\b(?:id|ma don|don hang id)\s*[:#]?\s*{ident}(?!\d)", text):
+        return True
+    if explicit_cancel and re.search(r"\b(?:don (?:hang )?(?:tren|vua dat|vua tao|nay)|don do)\b", text):
+        # The demonstrative refers to the latest successfully created or viewed order.
+        for message in reversed(state["messages"]):
+            if not isinstance(message, ToolMessage) or message.name not in {"create_order", "get_order_detail", "cancel_order"}:
+                continue
+            result = parse_tool_result(message)
+            if not isinstance(result, dict) or result.get("success") is not True:
+                continue
+            if message.name == "create_order" and (message.artifact or {}).get("stage") != "finished":
+                continue
+            if message.name == "cancel_order":
+                if (message.artifact or {}).get("stage") == "finished":
+                    return False
+                continue
+            data = result.get("data")
+            if isinstance(data, dict):
+                return (code is not None and data.get("order_code") == code) or (ident is not None and same_id_argument(data.get("order_id"), ident))
+    return False
+
+
+# 8. LLM Node: cùng một LLM như Profile Agent
 async def llm_node(state: ShoppingAgentState):
-    # In State đầu lượt và sau mỗi Tool thay đổi bản nháp / Backend.
-    # Đặt trước nhánh return sớm để thấy cả State sau execute hoặc lỗi.
-    business_state = {
-        key: state.get(key) or {}
-        for key in SHOPPING_BUSINESS_STATE_KEYS
-    }
+    business_state = {key: state.get(key) or {} for key in SHOPPING_BUSINESS_STATE_KEYS}
     last_message = state["messages"][-1] if state["messages"] else None
     if not isinstance(last_message, ToolMessage):
         _debug_log("BUSINESS STATE BEFORE TURN", business_state)
@@ -625,133 +1032,172 @@ async def llm_node(state: ShoppingAgentState):
 
     mutation = latest_tool_message(state, MUTATION_TOOLS)
     if mutation is not None:
+        call = next((c for c in current_turn_calls(state, mutation.name)
+                     if c["id"] == mutation.tool_call_id), None)
+        mode = call["args"].get("mode") if call else None
         artifact = mutation.artifact
-        if mutation.name == "prepare_order":
-            # Tool lưu bản nháp riêng, không phải thao tác tạo đơn hàng.
+        prepared_stage = isinstance(artifact, dict) and artifact.get("stage") == "prepared"
+        if mode == "prepare" or prepared_stage:
             if not is_prepared_mutation(mutation):
                 result = parse_tool_result(mutation)
-                if isinstance(result, dict) and result.get("success") is False:
-                    return final_response(result.get("message") or "Không thể lưu thông tin đặt hàng.")
-                return final_response("Không thể xác minh kết quả lưu thông tin dự kiến.")
-        elif isinstance(artifact, dict) and artifact.get("stage") == "prepared":
-            # Prepare chỉ lưu bản nháp. Không xử lý như kết quả ghi Backend.
-            if not is_prepared_mutation(mutation):
-                return final_response("Không thể xác minh kết quả lưu thông tin dự kiến.")
+                return final_response((result or {}).get("message") or "Không thể lưu thông tin yêu cầu. Vui lòng kiểm tra lại.")
+            if mutation.name == "cancel_order" and last_message is mutation:
+                draft_cancel = business_state["order_cancel"]
+                if (_cancel_target_confirmed(state, draft_cancel)
+                        and set(draft_cancel) in ({"order_id"}, {"order_code"})
+                        and parse_tool_result(mutation).get("data") == draft_cancel
+                        and not any(c["args"].get("mode") == "execute" for c in current_turn_calls(state, "cancel_order"))):
+                    return _dispatch("cancel_order", {"mode": "execute"}, "CANCEL HITL")
             if mutation.name == "add_cart_item":
-                # Chỉ chuyển tiếp khi kết quả Prepare thuộc Tool vừa chạy.
-                # Không để LLM báo thành công khi mới lưu cart_add.
                 if last_message is not mutation:
                     return final_response("Thông tin đã được lưu, nhưng chưa thêm sản phẩm vào giỏ hàng.")
                 return continue_prepared_cart_add(state, mutation)
         else:
-            # Execute hoàn tất, lỗi hoặc từ chối: giữ nguyên xử lý cũ.
+            # Giống Profile Agent: execute xong thì trả kết quả và dừng.
             return handle_mutation_result(mutation)
 
-    prompt = (
-        SHOPPING_AGENT_PROMPT
-        + "\n\n# SUPERVISOR TASK\n"
-        + state.get("task", "")
-        + "\n\n# BUSINESS STATE\n"
-        + json.dumps(business_state, ensure_ascii=False)
-        + "\nDữ liệu trên là bản nháp nghiệp vụ, không phải dữ liệu hiện tại "
-          "trong Backend hoặc bằng chứng thao tác đã thành công. "
-          "Không tự thực thi chỉ vì có bản nháp. "
-          "Chỉ tiếp tục nghiệp vụ khách hàng đang yêu cầu."
-    )
-    if mutation is not None and mutation.name == "prepare_order":
-        issues = order_draft_issues(business_state["order_create"])
-        if issues:
-            prompt += (
-                "\n\n# ORDER DRAFT VALIDATION\n"
-                "Bản nháp chưa đủ hoặc có trường không hợp lệ: " + ", ".join(issues)
-                + ". KHÔNG gọi create_order lúc này. Dùng dữ liệu đã xác minh "
-                  "hoặc gọi Tool đọc phù hợp, rồi prepare_order để bổ sung. "
-                  "Nếu thiếu lựa chọn của khách, hỏi khách. Khi sửa items, gửi lại "
-                  "toàn bộ danh sách, giữ SKU, số lượng và các trường hợp lệ."
-            )
+    tool_rounds = sum(1 for m in current_turn_messages(state) if isinstance(m, AIMessage) and m.tool_calls)
+    if tool_rounds >= MAX_TOOL_ROUNDS:
+        return final_response("Chưa thể hoàn tất yêu cầu. Vui lòng kiểm tra lại thông tin và tiếp tục.")
+
+    seed = _seed_product_call(state)
+    if seed:
+        _log_tool_calls("INITIAL ORDER PREPARE", [seed])
+        return {"messages": [tool_response([seed])]}
+
+    draft = business_state["order_create"]
+    if mutation is None or mutation.name == "create_order":
+        continued = _continue_order(state, draft)
+        if continued is not None:
+            return continued
+    prompt = (SHOPPING_AGENT_PROMPT + "\n\n# SUPERVISOR TASK\n" + state.get("task", "")
+              + "\n\n# BUSINESS STATE\n" + json.dumps(business_state, ensure_ascii=False)
+              + "\nState là bản nháp, không phải dữ liệu Backend hoặc kết quả thực thi.")
+    if draft:
+        issues = order_draft_issues(draft)
+        prompt += "\n\n# ORDER DRAFT STATUS\n" + (
+            "Còn thiếu/không hợp lệ: " + ", ".join(issues) if issues else "Các trường đã đủ; vẫn phải xác minh nghiệp vụ trước execute."
+        )
+    if _order_turn(state):
+        prompt += ("\n\n# CURRENT ORDER TURN\nNếu khách vừa cung cấp lựa chọn mới, gọi "
+                   "create_order(mode=prepare, ...) trước khi hỏi tiếp. "
+                   "Chưa chọn biến thể/số lượng/chi nhánh/coupon vẫn lưu phần đã biết. "
+                   "Không dùng quantity=1 nếu khách chưa chọn. Không suy ra từ nội dung AI. "
+                   "Khi chỉ mới chọn dung lượng/màu, lưu SKU, bỏ quantity chưa biết. "
+                   "Không tự chọn branchId, couponId, paymentMethod. Graph tự tiếp tục HITL khi đủ dữ liệu.")
 
     feedback = ""
-    # Thử sửa lời gọi quá sớm trong cùng node; không ghi tool call bị từ chối
-    # vào MessagesState nên không tạo ToolMessage mồ côi hoặc vòng lặp Graph.
     for attempt in range(MAX_ORDER_REPAIR_RETRIES + 1):
-        response = await llm_with_tools.ainvoke([
-            SystemMessage(content=prompt + feedback), *state["messages"],
-        ])
+        response = await llm_with_tools.ainvoke([SystemMessage(content=prompt + feedback), *state["messages"]])
         response.name = "shopping_agent"
-        calls = response.tool_calls
-        original_calls = list(calls)
-        _log_tool_calls("LLM TOOL CALLS", original_calls)
-        if response.invalid_tool_calls:
-            print("[SHOPPING AGENT] INVALID CALLS:", len(response.invalid_tool_calls))
+        calls = list(response.tool_calls)
+        _log_tool_calls("LLM TOOL CALLS", calls)
 
         if not calls:
             if response.invalid_tool_calls:
-                return final_response("Không thể xử lý yêu cầu. Vui lòng thử lại.")
-            return {"messages": [response]}
-
-        reads = [call for call in calls if call["name"] not in MUTATION_TOOLS]
-        mutations = [call for call in calls if call["name"] in MUTATION_TOOLS]
-
-        if len(mutations) > 1:
-            # Giữ nguyên quy tắc prepare trước create và Tool đọc trước Tool ghi.
-            names = [call["name"] for call in mutations]
-            if len(names) == 2 and set(names) == {"prepare_order", "create_order"}:
-                mutations = [call for call in mutations if call["name"] == "prepare_order"]
-                calls = reads + mutations
-                response = tool_response(calls)
-            else:
-                print("[SHOPPING AGENT] BLOCKED: multiple mutation tools")
-                return final_response("Vui lòng thực hiện từng thao tác thay đổi giỏ hàng hoặc đơn hàng riêng.")
-
-        if reads and mutations:
-            response = tool_response(reads)
-        elif mutations and mutations[0]["name"] == "prepare_order":
-            previous = current_turn_calls(state, "prepare_order")
-            if len(previous) >= MAX_ORDER_PREPARES_PER_TURN:
-                print("[SHOPPING AGENT] BLOCKED: prepare_order limit")
-                return final_response("Chưa thể hoàn tất thông tin đặt hàng. Vui lòng kiểm tra lại các lựa chọn của bạn.")
-            if any(call["args"] == mutations[0]["args"] for call in previous):
-                print("[SHOPPING AGENT] BLOCKED: duplicate prepare_order")
                 if attempt < MAX_ORDER_REPAIR_RETRIES:
-                    feedback = (
-                        "\n\n# GRAPH FEEDBACK\nBạn vừa gọi lại prepare_order với "
-                        "cùng dữ liệu đã xử lý trong lượt này. Không lặp lại. "
-                        "Đọc State và kết quả Tool, bổ sung dữ liệu mới hoặc hỏi khách."
-                    )
+                    feedback = "\n\nLời gọi Tool sai định dạng. Chỉ truyền đúng các tham số đã biết, hoặc hỏi khách nếu chưa xác định."
                     continue
-                return final_response("Chưa thể bổ sung thông tin đặt hàng. Vui lòng kiểm tra lại các lựa chọn của bạn.")
-        elif mutations and mutations[0]["name"] == "create_order":
-            prepared = prepare_create_order(state, mutations[0])
-            if isinstance(prepared, str):
-                print("[SHOPPING AGENT] CREATE ORDER BLOCKED:", prepared)
-                issues = order_draft_issues(business_state["order_create"])
-                if (issues or mutations[0]["args"]) and attempt < MAX_ORDER_REPAIR_RETRIES:
-                    feedback = (
-                        "\n\n# GRAPH FEEDBACK\ncreate_order chưa được thực thi. "
-                        + prepared + ". Không gọi lại create_order khi bản nháp chưa đủ. "
-                        "Hãy gọi Tool đọc để lấy thông tin có thật nếu cần, sau đó "
-                        "prepare_order bổ sung các trường còn thiếu. Khi sửa items, "
-                        "gửi toàn bộ danh sách và giữ các giá trị đã xác minh. "
-                        "Nếu thiếu lựa chọn của khách, hỏi đúng lựa chọn còn thiếu. "
-                        "Không tự tạo tên sản phẩm, người nhận, địa chỉ hoặc lựa chọn thanh toán."
-                    )
-                    print(f"[SHOPPING AGENT] ORDER REPAIR {attempt + 1}/{MAX_ORDER_REPAIR_RETRIES}")
-                    continue
-                return final_response(prepared)
-            if prepared != calls:
-                response = tool_response(prepared)
+                return final_response("Không thể xử lý yêu cầu. Vui lòng thử lại.")
+            # Không có Reviewer. Chỉ cho chính LLM một cơ hội sửa nếu đang đặt hàng
+            # và chưa gọi prepare trong lượt; không buộc lưu dữ liệu khi chưa có gì mới.
+            if _order_turn(state) and not _current_prepares(state) and attempt == 0:
+                feedback = ("\n\n# GRAPH FEEDBACK\nTrước khi trả lời, kiểm tra thông tin MỚI của khách trong lượt này. "
+                            "Nếu đã xác định sản phẩm, SKU, số lượng, nhận hàng, thanh toán hoặc coupon mà State chưa lưu, "
+                            "hãy thực sự gọi create_order(mode=prepare) chỉ với dữ liệu đã xác minh. "
+                            "Không mặc định số lượng. Nếu không có dữ liệu mới hợp lệ, trả lời/hỏi khách bình thường.")
+                continue
+            return _final_order_question(state, response)
 
         if response.invalid_tool_calls:
-            response = tool_response(response.tool_calls)
+            if attempt < MAX_ORDER_REPAIR_RETRIES:
+                feedback = "\n\nCó lời gọi Tool không hợp lệ; sửa lời gọi, không trộn lẫn lời gọi hợp lệ và lỗi."
+                continue
+            return final_response("Không thể xử lý yêu cầu. Vui lòng thử lại.")
 
-        if response.tool_calls != original_calls:
-            _log_tool_calls("DISPATCHED TOOL CALLS", response.tool_calls)
-        return {"messages": [response]}
+        if any(c["name"] not in {tool.name for tool in tools} for c in calls):
+            if attempt < MAX_ORDER_REPAIR_RETRIES:
+                feedback = "\n\nChỉ sử dụng Tool đã được đăng ký. Tạo đơn dùng create_order với mode prepare/execute."
+                continue
+            return final_response("Không thể xử lý yêu cầu. Vui lòng thử lại.")
+        reads = [c for c in calls if c["name"] not in MUTATION_TOOLS]
+        mutations = [c for c in calls if c["name"] in MUTATION_TOOLS]
+        if len(mutations) > 1:
+            # Chuẩn như Profile Agent: một mutation mỗi batch; không chạy prepare/execute song song.
+            if attempt < MAX_ORDER_REPAIR_RETRIES:
+                feedback = "\n\nMỗi batch chỉ gọi một Tool thay đổi dữ liệu. Prepare và execute phải riêng; không thực thi nhiều nghiệp vụ."
+                continue
+            return final_response("Vui lòng thực hiện từng thao tác đặt hàng hoặc giỏ hàng riêng.")
 
-    return final_response("Chưa thể hoàn tất thông tin đặt hàng.")
+        if reads:
+            # Đọc trước ghi như Profile Agent. Loại các read đã thực hiện để tránh vòng lặp.
+            pending = []
+            for call in reads:
+                if not _same_read(state, call) and not any(c["name"] == call["name"] and c["args"] == call["args"] for c in pending):
+                    pending.append(call)
+            if pending:
+                if pending != calls:
+                    _log_tool_calls("DISPATCHED TOOL CALLS", pending)
+                return {"messages": [tool_response(pending)]}
+            if not mutations:
+                if attempt < MAX_ORDER_REPAIR_RETRIES:
+                    feedback = "\n\nTool đọc với tham số này đã gọi ở lượt hiện tại. Đọc ToolMessage đã có; lưu dữ liệu mới hoặc hỏi khách."
+                    continue
+                return final_response("Chưa thể hoàn tất tra cứu. Vui lòng kiểm tra lại lựa chọn của bạn.")
+
+        call = mutations[0]
+        if call["name"] == "create_order":
+            try:
+                call = normalize_order_call(call)
+                if call["args"]["mode"] == "prepare":
+                    previous = _current_prepares(state)
+                    if len(previous) >= MAX_ORDER_PREPARES_PER_TURN:
+                        return final_response("Chưa thể hoàn tất thông tin đặt hàng. Vui lòng tiếp tục ở lượt mới.")
+                    if any(c["args"] == call["args"] for c in previous):
+                        raise ValueError("Thông tin này đã lưu trong lượt; không lặp lại. Hỏi đúng phần còn thiếu.")
+                else:
+                    if not _order_continue_allowed(state):
+                        raise ValueError("Chỉ thực thi khi khách đang yêu cầu hoàn tất đặt hàng.")
+                    checked = prepare_create_order(state, call)
+                    if isinstance(checked, str):
+                        # Cho LLM sửa khi thiếu draft; lỗi tồn kho/báo giá thì dừng.
+                        if order_draft_issues(draft):
+                            raise ValueError(checked + ". Hỏi khách hoặc prepare thông tin hợp lệ còn thiếu.")
+                        return final_response(checked)
+                    _log_tool_calls("DISPATCHED TOOL CALLS", checked)
+                    return {"messages": [tool_response(checked)]}
+            except ValueError as exc:
+                print("[SHOPPING AGENT] ORDER CALL BLOCKED:", str(exc))
+                if attempt < MAX_ORDER_REPAIR_RETRIES:
+                    feedback = "\n\n# GRAPH FEEDBACK\n" + str(exc) + " Không tự suy đoán dữ liệu."
+                    continue
+                return final_response("Thông tin đặt hàng chưa đầy đủ hoặc chưa hợp lệ. Vui lòng kiểm tra lại lựa chọn.")
+        elif call["name"] == "cancel_order" and call["args"].get("mode") == "execute":
+            # Một số model lặp lại ID đã prepare. Chỉ bỏ ID nếu nó khớp State,
+            # không tự thay đổi đơn hàng cần hủy hoặc chấp nhận ID khác.
+            args = call["args"]
+            cancel_draft = business_state["order_cancel"]
+            extra = {k: v for k, v in args.items() if k != "mode" and v is not None}
+            if (not set(extra) - {"order_id", "order_code"} and all(
+                k in cancel_draft and (same_id_argument(v, cancel_draft[k]) if k == "order_id" else v == cancel_draft[k])
+                for k, v in extra.items()
+            )):
+                call = {**call, "args": {"mode": "execute"}}
+            else:
+                return final_response("Thông tin đơn cần hủy không khớp lựa chọn đã lưu.")
+        # Không tự thử lại mutation đã gọi, kể cả prepare trùng.
+        if any(c["args"] == call["args"] for c in current_turn_calls(state, call["name"])):
+            if attempt < MAX_ORDER_REPAIR_RETRIES:
+                feedback = "\n\nKhông gọi lại Tool ghi với cùng tham số. Đọc kết quả trước, bổ sung phần khác hoặc hỏi khách."
+                continue
+            return final_response("Chưa thể hoàn tất yêu cầu. Vui lòng kiểm tra lại thông tin.")
+        _log_tool_calls("DISPATCHED TOOL CALLS", [call])
+        return {"messages": [tool_response([call])]}
+
+    return final_response("Chưa thể hoàn tất yêu cầu.")
 
 
-# 7. Graph
+# 9. Graph
 builder = StateGraph(ShoppingAgentState, context_schema=AgentRuntimeContext)
 builder.add_node("llm", llm_node)
 builder.add_node("tools", ToolNode(tools))
