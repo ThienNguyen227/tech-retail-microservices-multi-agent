@@ -52,16 +52,15 @@ export class CreateOrderService implements OnModuleInit {
       serial_numbers: string[];
     }[] = [];
 
+    const branchId = Number(dto.branchId);
+
+    if (!Number.isInteger(branchId) || branchId <= 0) {
+      throw new BadRequestException(
+        'Chi nhánh/kho xử lý đơn hàng không hợp lệ',
+      );
+    }
+
     try {
-      // Lấy branchId từ payload Frontend
-      const branchId = Number(dto.branchId);
-
-      if (!Number.isInteger(branchId) || branchId <= 0) {
-        throw new BadRequestException(
-          'Chi nhánh/kho xử lý đơn hàng không hợp lệ',
-        );
-      }
-
       console.log(
         `[gRPC] Kiểm tra tồn kho tại branchId=${branchId}`,
       );
@@ -167,6 +166,7 @@ export class CreateOrderService implements OnModuleInit {
         data: {
           order_code: orderCode,
           order_user_id: Number(userId),
+          order_branch_id: branchId,
 
           // Trạng thái khởi tạo:
           // Processing = 1

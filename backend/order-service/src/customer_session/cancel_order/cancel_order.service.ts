@@ -63,6 +63,7 @@ export class CancelOrderService {
               outbox_event_type: 'order.cancelled',
               outbox_event_payload: {
                 orderId: updatedOrder.order_id,
+                branchId: updatedOrder.order_branch_id,
                 items: updatedOrder.order_item.map((item) => ({
                   sku: item.order_item_sku,
                   quantity: item.order_item_quantity,

@@ -19,7 +19,7 @@ export class RestoreService {
   ) {}
 
   // RESTORE-INVENTORY
-  async restore(eventId: number, eventType: string, items: RestoreItem[]) {
+  async restore(eventId: number, eventType: string, branchId: number, items: RestoreItem[]) {
     try {
       return await this.prisma.$transaction(
         async (tx) => {
@@ -74,6 +74,21 @@ export class RestoreService {
           // 3. RESTORE INVENTORY
           // ======================================================
 
+          const inventory = await tx.inventory.findUnique({
+            where: {
+              inventory_branch_id: branchId,
+            },
+            select: {
+              inventory_id: true,
+            },
+          });
+
+          if (!inventory) {
+            throw new BadRequestException(
+              `Không tìm thấy kho của chi nhánh ${branchId}`,
+            );
+          }
+
           for (const item of items) {
             // --------------------------------------------------
             // Tìm SKU
@@ -96,9 +111,12 @@ export class RestoreService {
             // Tìm InventoryStock
             // --------------------------------------------------
 
-            const stock = await tx.inventoryStock.findFirst({
+            const stock = await tx.inventoryStock.findUnique({
               where: {
-                inventory_sku_id: skuRecord.inventory_sku_id,
+                inventory_id_inventory_sku_id: {
+                  inventory_id: inventory.inventory_id,
+                  inventory_sku_id: skuRecord.inventory_sku_id,
+                },
               },
             });
 
@@ -142,6 +160,16 @@ export class RestoreService {
               if (!serial) {
                 throw new BadRequestException(
                   `Không tìm thấy serial ${item.serialNumber}`,
+                );
+              }
+
+              // Kiểm tra serial thuộc đúng kho và SKU
+              if (
+                serial.inventory_id !== inventory.inventory_id ||
+                serial.inventory_sku_id !== skuRecord.inventory_sku_id
+              ) {
+                throw new BadRequestException(
+                  `Serial ${item.serialNumber} không thuộc kho hoặc SKU tương ứng`,
                 );
               }
 
