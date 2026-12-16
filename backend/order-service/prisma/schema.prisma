@@ -15,6 +15,7 @@ model Order {
   order_id                  Int      @id @default(autoincrement())
   order_code                String   @unique
   order_user_id             Int      // LF
+  order_branch_id           Int      // LF - Chi nhánh xuất hàng
 
   order_order_processing_status_id Int
   order_order_payment_status_id    Int
@@ -55,6 +56,7 @@ model Order {
   @@map("order")
 
   @@index([order_user_id])
+  @@index([order_branch_id])
   @@index([order_order_processing_status_id])
   @@index([order_order_payment_status_id])
   @@index([order_order_delivery_method_id])

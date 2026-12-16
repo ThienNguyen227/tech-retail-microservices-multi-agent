@@ -293,6 +293,7 @@ export class RabbitMQService
             await this.restoreService.restore(
               payload.eventId,
               payload.eventType,
+              payload.data.branchId,
               payload.data.items,
             );
 
