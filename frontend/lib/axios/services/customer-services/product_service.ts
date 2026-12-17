@@ -118,4 +118,27 @@ export const customerProductService = {
 
     return response.data;
   },
+
+  // 8. (GET) SEARCH PRODUCTS BY NAME
+  async searchProducts(keyword: string) {
+    const response = await customerAxios.get(
+      `${PRODUCT_SERVICE_URL}/search-products`,
+      {
+        params: {
+          keyword,
+        },
+      },
+    );
+
+    return response.data;
+  },
+
+  // 9. (GET) CATEGORY LIST
+  async getCategoryList() {
+    const response = await customerAxios.get(
+      `${PRODUCT_SERVICE_URL}/category-list`,
+    );
+
+    return response.data;
+  },
 };
