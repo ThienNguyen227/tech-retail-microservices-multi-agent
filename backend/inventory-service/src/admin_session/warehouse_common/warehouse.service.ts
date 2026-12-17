@@ -40,7 +40,7 @@ export abstract class WarehouseService {
     return this.config.warehouseName;
   }
 
-  private get permissionPrefix(): string {
+  protected get permissionPrefix(): string {
     return this.config.permissionPrefix;
   }
 
@@ -48,7 +48,7 @@ export abstract class WarehouseService {
   // CHECK PERMISSION
   // ======================================================
 
-  private async checkPermission(
+  protected async checkPermission(
     accessToken: string,
     permissionName: string,
   ): Promise<void> {
