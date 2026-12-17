@@ -73,4 +73,18 @@ export class ProductController
       categorySlug,
     );
   }
+
+  // 8. GET -> SEARCH PRODUCTS BY NAME
+  @Get('search-products')
+  async searchProducts(
+    @Query('keyword') keyword: string,
+  ) {
+    return this.productService.searchProducts(keyword);
+  }
+
+  // 9. (GET) CATEGORY LIST
+  @Get('category-list')
+  async getCategoryList() {
+    return this.productService.getCategoryList();
+  }
 }
