@@ -1,12 +1,11 @@
 import { customerAxios } from "../../customer-axios";
 
 // CALL THROUGH API GATEWAY (NGINX)
-// const AI_SERVICE_MULTI_AGENT_URL =
-//   "http://localhost/api/v1/customer-session/ai-service-multi-agent";
+const AI_SERVICE_MULTI_AGENT_URL = "http://localhost/api/v1/customer-session/ai-service-multi-agent";
 
 // CALL DIRECT API
-const AI_SERVICE_MULTI_AGENT_URL =
-  "http://127.0.0.1:8001/api/v1/customer-session/ai-service-multi-agent";
+// const AI_SERVICE_MULTI_AGENT_URL =
+//   "http://127.0.0.1:8001/api/v1/customer-session/ai-service-multi-agent";
 
 
 // ==================== REQUEST ====================
