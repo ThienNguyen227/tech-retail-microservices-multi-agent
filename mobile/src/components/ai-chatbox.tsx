@@ -199,7 +199,7 @@ function MarkdownTable({
   );
 }
 
-function MarkdownMessage({
+export function MarkdownMessage({
   content,
   user,
 }: {

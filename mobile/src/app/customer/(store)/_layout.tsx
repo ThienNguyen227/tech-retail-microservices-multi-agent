@@ -5,7 +5,7 @@ import { View } from 'react-native';
 import CustomerHeader from '@/components/customer-header';
 import CustomerBottom from '@/components/customer-bottom';
 import { CustomerToastProvider } from '@/components/customer-toast';
-import AIChatbox from '@/components/ai-chatbox';
+import AIChatbotMultiAgent from '@/components/ai-chatbot-multi-agent';
 import { ProductCompareProvider } from '@/components/product-compare-provider';
 import { StoreScrollToTopProvider } from '@/components/store-scroll-to-top';
 
@@ -25,7 +25,7 @@ export default function StoreLayout() {
               }
             />
           </View>
-          <AIChatbox bottomOffset={bottomHeight} />
+          <AIChatbotMultiAgent bottomOffset={bottomHeight} />
         </StoreScrollToTopProvider>
       </ProductCompareProvider>
     </CustomerToastProvider>
