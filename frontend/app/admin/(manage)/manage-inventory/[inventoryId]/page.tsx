@@ -34,27 +34,25 @@ import {
 } from "lucide-react";
 
 import axios from "axios";
+import { useParams } from "next/navigation";
 
 import {
   adminInventoryService,
-  type CentralWarehouseStock,
-  type CentralWarehouseSerial,
+  type WarehouseStock,
+  type WarehouseSerial,
   type SerialStatus,
-  type CreateCentralWarehouseSkusResult,
-  type UpdateCentralWarehouseSkuResult,
-  type CreateCentralWarehouseSerialsResult,
-  type UpdateCentralWarehouseSerialResult,
-  type ExportCentralWarehouseInventoryRequest,
-  type ExportCentralWarehouseInventoryResult,
-  type InventoryReference,
+  type CreateWarehouseSkusResult,
+  type UpdateWarehouseSkuResult,
+  type CreateWarehouseSerialsResult,
+  type UpdateWarehouseSerialResult,
+  type ExportWarehouseInventoryRequest,
+  type ExportWarehouseInventoryResult,
+  type WarehouseReference,
 } from "@/lib/axios/services/admin-services/inventory_service";
 
 // ======================================================
 // CONSTANTS
 // ======================================================
-
-const INVENTORY_ID = 10;
-const BRANCH_ID = 10;
 
 const PAGE_SIZE = 8;
 
@@ -243,7 +241,7 @@ function getSerialStatusLabel(
 // MERGE SERIAL UPDATE RESPONSE
 // ======================================================
 
-function mergeUpdatedSerial(stock: CentralWarehouseStock, result: UpdateCentralWarehouseSerialResult): CentralWarehouseStock {
+function mergeUpdatedSerial(stock: WarehouseStock, result: UpdateWarehouseSerialResult): WarehouseStock {
   if (stock.inventory_id !== result.inventory_id || stock.inventory_sku_id !== result.inventory_sku_id) return stock;
 
   const current = stock.serials.find((serial) => serial.inventory_sku_serial_id === result.serial.inventory_sku_serial_id);
@@ -274,13 +272,77 @@ function mergeUpdatedSerial(stock: CentralWarehouseStock, result: UpdateCentralW
 // MAIN PAGE
 // ======================================================
 
-export default function CentralWarehousePage() {
+export default function WarehousePage() {
+  const params = useParams<{ inventoryId: string }>();
+  const rawId = params.inventoryId;
+  const inventoryId = typeof rawId === "string" && /^\d+$/.test(rawId)
+    ? Number(rawId)
+    : NaN;
+
+  if (!Number.isSafeInteger(inventoryId) || inventoryId <= 0) {
+    return <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-5 text-sm text-rose-700">ID kho không hợp lệ.</div>;
+  }
+
+  // Remount toàn bộ trang (kể cả metadata và modal) khi đổi kho.
+  return <WarehouseLoader key={inventoryId} inventoryId={inventoryId} />;
+}
+
+function WarehouseLoader({ inventoryId }: { inventoryId: number }) {
+  const [warehouse, setWarehouse] = useState<WarehouseReference | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [retryKey, setRetryKey] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError("");
+    setWarehouse(null);
+
+    async function loadWarehouse() {
+      try {
+        const response = await adminInventoryService.getWarehouses(controller.signal);
+        if (controller.signal.aborted) return;
+        if (!response.success || !Array.isArray(response.data)) {
+          throw new Error(response.message || "Không thể tải danh sách kho.");
+        }
+        const selected = response.data.find((item) => item.inventory_id === inventoryId);
+        if (!selected) {
+          throw new Error("Kho không tồn tại hoặc bạn không có quyền đọc kho này.");
+        }
+        if (!Number.isSafeInteger(selected.inventory_branch_id) || selected.inventory_branch_id <= 0) {
+          throw new Error("Thông tin chi nhánh của kho không hợp lệ.");
+        }
+        setWarehouse(selected);
+      } catch (err: unknown) {
+        if (!controller.signal.aborted) setError(extractErrorMessage(err, "Không thể tải thông tin kho."));
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }
+
+    void loadWarehouse();
+    return () => controller.abort();
+  }, [inventoryId, retryKey]);
+
+  if (loading) {
+    return <div role="status" className="flex items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white p-10 text-sm text-slate-500"><LoaderCircle size={22} className="animate-spin text-blue-600" /> Đang tải thông tin kho...</div>;
+  }
+  if (!warehouse) {
+    return <div role="alert" className="rounded-2xl border border-rose-200 bg-white p-6 text-sm text-rose-700"><p>{error || "Không tìm thấy kho."}</p><button type="button" onClick={() => setRetryKey((value) => value + 1)} className="mt-3 font-semibold text-blue-600 hover:underline">Thử lại</button></div>;
+  }
+
+  return <WarehouseContent warehouse={warehouse} />;
+}
+
+function WarehouseContent({ warehouse }: { warehouse: WarehouseReference }) {
+  const { inventory_id: inventoryId, inventory_branch_id: branchId, warehouse_name: warehouseName } = warehouse;
 
   // ======================================================
   // DATA, FILTERS AND MODAL
   // ======================================================
 
-  const [allStocks, setAllStocks] = useState<CentralWarehouseStock[]>([]);
+  const [allStocks, setAllStocks] = useState<WarehouseStock[]>([]);
   const [keyword, setKeyword] = useState("");
   const [stockStatusFilter, setStockStatusFilter] =
     useState<StockStatusFilter>("ALL");
@@ -295,14 +357,14 @@ export default function CentralWarehousePage() {
 
   // CREATE SKU
   const [showCreateModal, setShowCreateModal] = useState(false);
-  const [bulkResult, setBulkResult] = useState<CreateCentralWarehouseSkusResult | null>(null);
+  const [bulkResult, setBulkResult] = useState<CreateWarehouseSkusResult | null>(null);
   const [createdSkuIds, setCreatedSkuIds] = useState<number[]>([]);
   const [showCreatedOnly, setShowCreatedOnly] = useState(false);
   // UPDATE SKU: giữ ID và mã gốc, lấy số lượng/Serial từ snapshot mới nhất.
   const [editingSku, setEditingSku] = useState<{ id: number; code: string } | null>(null);
   const [updateToast, setUpdateToast] = useState<{ id: number; message: string } | null>(null);
   const [showExportModal, setShowExportModal] = useState(false);
-  const [exportResult, setExportResult] = useState<ExportCentralWarehouseInventoryResult | null>(null);
+  const [exportResult, setExportResult] = useState<ExportWarehouseInventoryResult | null>(null);
   const [exportSyncPending, setExportSyncPending] = useState(false);
   const mutationVersion = useRef(0);
   const canReadRef = useRef(false);
@@ -354,7 +416,8 @@ export default function CentralWarehousePage() {
       setIsRefreshing(true);
 
       try {
-        const response = await adminInventoryService.getCentralWarehouseInventoryList(
+        const response = await adminInventoryService.getWarehouseInventoryList(
+          inventoryId,
           undefined,
           controller.signal,
         );
@@ -363,12 +426,12 @@ export default function CentralWarehousePage() {
         if (controller.signal.aborted || requestVersion !== mutationVersion.current) return;
 
         if (!response.success || !Array.isArray(response.data)) {
-          throw new Error(response.message || "Dữ liệu Kho tổng không hợp lệ.");
+          throw new Error(response.message || "Dữ liệu kho hiện tại không hợp lệ.");
         }
 
         const nextStocks = response.data;
-        if (nextStocks.some((stock) => stock.inventory_id !== INVENTORY_ID || stock.inventory_branch_id !== BRANCH_ID)) {
-          throw new Error("API trả về dữ liệu không thuộc Kho tổng.");
+        if (nextStocks.some((stock) => stock.inventory_id !== inventoryId || stock.inventory_branch_id !== branchId || stock.serials.some((serial) => serial.inventory_id !== inventoryId || serial.inventory_sku_id !== stock.inventory_sku_id))) {
+          throw new Error("API trả về dữ liệu không thuộc kho hiện tại.");
         }
         canReadRef.current = true;
         setAllStocks(nextStocks);
@@ -376,7 +439,7 @@ export default function CentralWarehousePage() {
         setStatsError("");
         setExportSyncPending(false);
 
-        // Đóng modal nếu SKU đang xem không còn thuộc Kho tổng.
+        // Đóng modal nếu SKU đang xem không còn thuộc kho hiện tại.
         setSelectedSkuId((id) =>
           id !== null && !nextStocks.some((stock) => stock.inventory_sku_id === id)
             ? null
@@ -387,7 +450,7 @@ export default function CentralWarehousePage() {
 
         // Không giữ dữ liệu kho khi Backend từ chối quyền truy cập.
         const status = axios.isAxiosError(err) ? err.response?.status : undefined;
-        if (status === 401 || status === 403) {
+        if (status === 401 || status === 403 || status === 404) {
           canReadRef.current = false;
           setAllStocks([]);
           setLastUpdated(null);
@@ -404,7 +467,7 @@ export default function CentralWarehousePage() {
         }
 
         // Với lỗi mạng tạm thời, giữ snapshot thành công gần nhất.
-        setStatsError(extractErrorMessage(err, "Không thể tải dữ liệu Kho tổng."));
+        setStatsError(extractErrorMessage(err, "Không thể tải dữ liệu kho hiện tại."));
       } finally {
         inFlight = false;
         if (!controller.signal.aborted) {
@@ -437,7 +500,7 @@ export default function CentralWarehousePage() {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("focus", handleFocus);
     };
-  }, [refreshKey]);
+  }, [refreshKey, inventoryId, branchId]);
 
   // Chỉ hiển thị loading toàn bảng khi chưa có snapshot thành công.
   const loading = statsLoading;
@@ -610,7 +673,7 @@ export default function CentralWarehousePage() {
   // CREATE SKU SUCCESS
   // ======================================================
 
-  function handleCreateSuccess(result: CreateCentralWarehouseSkusResult) {
+  function handleCreateSuccess(result: CreateWarehouseSkusResult) {
     // Vô hiệu hóa snapshot GET cũ trước khi cập nhật dữ liệu vừa tạo.
     mutationVersion.current += 1;
     if (canReadRef.current && result.created_stocks.length > 0) {
@@ -638,7 +701,7 @@ export default function CentralWarehousePage() {
   // UPDATE SKU SUCCESS
   // ======================================================
 
-  function handleUpdateSuccess(result: UpdateCentralWarehouseSkuResult, message: string) {
+  function handleUpdateSuccess(result: UpdateWarehouseSkuResult, message: string) {
     // Loại bỏ snapshot GET đã bắt đầu trước khi PATCH hoàn tất.
     mutationVersion.current += 1;
     if (canReadRef.current) {
@@ -672,7 +735,7 @@ export default function CentralWarehousePage() {
   // CREATE SERIALS SUCCESS
   // ======================================================
 
-  function handleCreateSerialsSuccess(result: CreateCentralWarehouseSerialsResult) {
+  function handleCreateSerialsSuccess(result: CreateWarehouseSerialsResult) {
     // Vô hiệu hóa GET đã bắt đầu trước khi nhận kết quả POST.
     mutationVersion.current += 1;
 
@@ -719,7 +782,7 @@ export default function CentralWarehousePage() {
   // UPDATE SERIAL SUCCESS
   // ======================================================
 
-  function handleUpdateSerialSuccess(result: UpdateCentralWarehouseSerialResult) {
+  function handleUpdateSerialSuccess(result: UpdateWarehouseSerialResult) {
     mutationVersion.current += 1;
     if (canReadRef.current) {
       setAllStocks((previous) => previous.map((stock) => mergeUpdatedSerial(stock, result)));
@@ -732,7 +795,7 @@ export default function CentralWarehousePage() {
   // EXPORT INVENTORY SUCCESS
   // ======================================================
 
-  function handleExportSuccess(result: ExportCentralWarehouseInventoryResult) {
+  function handleExportSuccess(result: ExportWarehouseInventoryResult) {
     // Hủy hiệu lực mọi GET bắt đầu trước khi POST hoàn tất.
     mutationVersion.current += 1;
     setShowExportModal(false);
@@ -789,19 +852,19 @@ export default function CentralWarehousePage() {
             <span>Quản lý kho hàng</span>
             <ChevronRight size={14} />
             <span className="font-medium text-blue-600">
-              Kho tổng
+              {warehouseName}
             </span>
           </div>
           <div className="mt-3 flex items-center gap-3">
             <h1 className="text-2xl font-bold tracking-tight text-slate-800">
-              Quản lý Kho tổng
+              Quản lý {warehouseName}
             </h1>
             <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
-              Warehouse #{INVENTORY_ID}
+              Warehouse #{inventoryId}
             </span>
           </div>
           <p className="mt-1 text-sm text-slate-500">
-            Theo dõi tồn kho và danh sách Serial Number của từng SKU tại Kho tổng.
+            Theo dõi tồn kho và danh sách Serial Number của từng SKU tại {warehouseName}.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -854,10 +917,10 @@ export default function CentralWarehousePage() {
           </div>
           <div>
             <h2 className="text-lg font-bold text-slate-800">
-              Kho tổng
+              {warehouseName}
             </h2>
             <p className="mt-1 text-sm text-slate-500">
-              Quản lý sản phẩm và tồn kho tại chi nhánh số 10.
+              Quản lý sản phẩm và tồn kho tại chi nhánh số {branchId}.
             </p>
           </div>
         </div>
@@ -867,7 +930,7 @@ export default function CentralWarehousePage() {
               Inventory ID
             </p>
             <p className="mt-1 text-sm font-bold text-slate-800">
-              #{INVENTORY_ID}
+              #{inventoryId}
             </p>
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3">
@@ -875,7 +938,7 @@ export default function CentralWarehousePage() {
               Branch ID
             </p>
             <p className="mt-1 text-sm font-bold text-slate-800">
-              #{BRANCH_ID}
+              #{branchId}
             </p>
           </div>
         </div>
@@ -887,7 +950,7 @@ export default function CentralWarehousePage() {
         <StatCard
           title="Tổng số SKU"
           value={statistics.totalSkus}
-          description="Tổng số SKU được quản lý tại Kho tổng"
+          description={`Tổng số SKU được quản lý tại ${warehouseName}`}
           icon={<Package size={23} />}
           color="blue"
           loading={statsLoading}
@@ -932,7 +995,7 @@ export default function CentralWarehousePage() {
           />
           <div className="flex-1">
             <p className="text-sm font-semibold text-amber-800">
-              {lastUpdated ? "Không thể đồng bộ dữ liệu Kho tổng" : "Không thể tải dữ liệu Kho tổng"}
+              {lastUpdated ? "Không thể đồng bộ dữ liệu kho hiện tại" : "Không thể tải dữ liệu kho hiện tại"}
             </p>
             <p className="mt-1 text-sm text-amber-700">
               {statsError}
@@ -1030,7 +1093,7 @@ export default function CentralWarehousePage() {
                   className="text-blue-600"
                 />
 
-                Danh sách SKU trong Kho tổng
+                Danh sách SKU trong {warehouseName}
               </h2>
               <p className="mt-1 text-sm text-slate-500">
                 Tìm kiếm SKU và xem danh sách Serial Number tương ứng.
@@ -1381,17 +1444,19 @@ export default function CentralWarehousePage() {
         </div>
       )}
       {showExportModal && (
-        <ExportInventoryModal stocks={allStocks} syncError={statsError} onClose={() => setShowExportModal(false)} onSuccess={handleExportSuccess} onRefresh={() => setRefreshKey((previous) => previous + 1)} />
+        <ExportInventoryModal warehouse={warehouse} stocks={allStocks} syncError={statsError} onClose={() => setShowExportModal(false)} onSuccess={handleExportSuccess} onRefresh={() => setRefreshKey((previous) => previous + 1)} />
       )}
       {exportResult && <ExportInventoryResult result={exportResult} onClose={() => setExportResult(null)} />}
       {showCreateModal && (
         <CreateSkuModal
+          warehouse={warehouse}
           onClose={() => setShowCreateModal(false)}
           onSuccess={handleCreateSuccess}
         />
       )}
       {editingSku && (
         <UpdateSkuModal
+          warehouse={warehouse}
           key={editingSku.id}
           skuId={editingSku.id}
           originalCode={editingSku.code}
@@ -1465,20 +1530,23 @@ export default function CentralWarehousePage() {
 // EXPORT INVENTORY MODAL COMPONENT
 // ======================================================
 
-function ExportInventoryModal({ stocks, syncError, onClose, onSuccess, onRefresh }: {
-  stocks: CentralWarehouseStock[];
+function ExportInventoryModal({ warehouse, stocks, syncError, onClose, onSuccess, onRefresh }: {
+  warehouse: WarehouseReference;
+  stocks: WarehouseStock[];
   syncError: string;
   onClose: () => void;
-  onSuccess: (result: ExportCentralWarehouseInventoryResult) => void;
+  onSuccess: (result: ExportWarehouseInventoryResult) => void;
   onRefresh: () => void;
 }) {
+  const { inventory_id: inventoryId, inventory_branch_id: sourceBranchId, warehouse_name: warehouseName } = warehouse;
   const dialogRef = useRef<HTMLDialogElement>(null);
   const mountedRef = useRef(false);
   const submitLock = useRef(false);
   const [type, setType] = useState<"TRANSFER" | "EXPORT">("TRANSFER");
   const [branchId, setBranchId] = useState("");
   const [destination, setDestination] = useState("");
-  const [warehouses, setWarehouses] = useState<InventoryReference[]>([]);
+  const [warehouses, setWarehouses] = useState<WarehouseReference[]>([]);
+  const [manualBranch, setManualBranch] = useState(false);
   const [branchLoading, setBranchLoading] = useState(true);
   const [branchError, setBranchError] = useState("");
   const [branchRefresh, setBranchRefresh] = useState(0);
@@ -1505,8 +1573,8 @@ function ExportInventoryModal({ stocks, syncError, onClose, onSuccess, onRefresh
     };
   }, []);
 
-  // Dùng API danh sách kho hiện tại; nếu thiếu quyền đọc toàn kho,
-  // cho phép nhập Branch ID thật để backend kiểm tra.
+  // Chỉ tải kho có quyền đọc. Có thể nhập Branch ID kho đích khác;
+  // backend vẫn kiểm tra nghiệp vụ điều chuyển và quyền xuất kho nguồn.
   useEffect(() => {
     if (type !== "TRANSFER") return;
     const controller = new AbortController();
@@ -1514,20 +1582,24 @@ function ExportInventoryModal({ stocks, syncError, onClose, onSuccess, onRefresh
     setBranchError("");
     async function loadBranches() {
       try {
-        const response = await adminInventoryService.getInventoryList(undefined, undefined, controller.signal);
+        const response = await adminInventoryService.getWarehouses(controller.signal);
         if (controller.signal.aborted) return;
         if (!response.success || !Array.isArray(response.data)) {
           throw new Error(response.message || "Không thể tải danh sách kho nhận.");
         }
         const options = response.data
-          .filter((warehouse) => warehouse.inventory_id !== INVENTORY_ID && warehouse.inventory_branch_id !== BRANCH_ID)
-          .map(({ inventory_id, inventory_branch_id }) => ({ inventory_id, inventory_branch_id }))
+          .filter((warehouse) => warehouse.inventory_id !== inventoryId && warehouse.inventory_branch_id !== sourceBranchId)
           .sort((a, b) => a.inventory_branch_id - b.inventory_branch_id);
         setWarehouses(options);
-        setBranchId((previous) => options.some((warehouse) => String(warehouse.inventory_branch_id) === previous) ? previous : "");
+        setBranchId("");
+        setManualBranch(options.length === 0);
+        setConfirmed(false);
       } catch (err: unknown) {
         if (controller.signal.aborted) return;
         setWarehouses([]);
+        setBranchId("");
+        setManualBranch(false);
+        setConfirmed(false);
         setBranchError(extractErrorMessage(err, "Không thể tải danh sách kho nhận."));
       } finally {
         if (!controller.signal.aborted) setBranchLoading(false);
@@ -1535,16 +1607,16 @@ function ExportInventoryModal({ stocks, syncError, onClose, onSuccess, onRefresh
     }
     void loadBranches();
     return () => controller.abort();
-  }, [type, branchRefresh]);
+  }, [type, branchRefresh, inventoryId, sourceBranchId]);
 
   const availableRows = useMemo(() => stocks.flatMap((stock) => stock.serials
-    .filter((serial) => serial.inventory_id === INVENTORY_ID && serial.status.inventory_sku_serial_status_code === "AVAILABLE")
-    .map((serial) => ({ stock, serial }))), [stocks]);
+    .filter((serial) => serial.inventory_id === inventoryId && serial.status.inventory_sku_serial_status_code === "AVAILABLE")
+    .map((serial) => ({ stock, serial }))), [stocks, inventoryId]);
   const availableById = useMemo(() => new Map(availableRows.map((row) => [row.serial.inventory_sku_serial_id, row])), [availableRows]);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const invalidIds = selectedIds.filter((id) => !availableById.has(id));
   const selectedGroups = useMemo(() => {
-    const groups = new Map<number, { stock: CentralWarehouseStock; quantity: number }>();
+    const groups = new Map<number, { stock: WarehouseStock; quantity: number }>();
     for (const id of selectedIds) {
       const row = availableById.get(id);
       if (!row) continue;
@@ -1571,9 +1643,9 @@ function ExportInventoryModal({ stocks, syncError, onClose, onSuccess, onRefresh
   const visibleIds = visibleRows.map(({ serial }) => serial.inventory_sku_serial_id);
   const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedSet.has(id));
   const parsedBranch = Number(branchId);
-  const validBranch = /^\d+$/.test(branchId.trim()) && Number.isSafeInteger(parsedBranch) && parsedBranch > 0 && parsedBranch !== BRANCH_ID &&
-    (!!branchError || warehouses.some((warehouse) => warehouse.inventory_branch_id === parsedBranch));
-  const validDestination = type === "TRANSFER" ? !branchLoading && validBranch : !!destination.trim() && destination.trim().length <= MAX_SOURCE_LENGTH;
+  const validBranch = /^\d+$/.test(branchId.trim()) && Number.isSafeInteger(parsedBranch) && parsedBranch > 0 && parsedBranch !== sourceBranchId &&
+    (manualBranch || warehouses.some((warehouse) => warehouse.inventory_branch_id === parsedBranch));
+  const validDestination = type === "TRANSFER" ? !branchLoading && !branchError && validBranch : !!destination.trim() && destination.trim().length <= MAX_SOURCE_LENGTH;
   const canSubmit = !syncError && validDestination && selectedIds.length > 0 && selectedIds.length <= MAX_BATCH_SIZE && !invalidIds.length && !insufficient.length && confirmed;
 
   function resetConfirmation() {
@@ -1609,16 +1681,17 @@ function ExportInventoryModal({ stocks, syncError, onClose, onSuccess, onRefresh
     submitLock.current = true;
     setSubmitting(true);
     setError("");
-    const payload: ExportCentralWarehouseInventoryRequest = type === "TRANSFER"
+    const payload: ExportWarehouseInventoryRequest = type === "TRANSFER"
       ? { type: "TRANSFER", destinationBranchId: parsedBranch, serialIds: [...selectedIds] }
       : { type: "EXPORT", destination: destination.trim(), serialIds: [...selectedIds] };
     try {
       // Không hủy POST chỉ vì người dùng rời giao diện: backend có thể đã commit.
-      const response = await adminInventoryService.exportCentralWarehouseInventory(payload);
+      const response = await adminInventoryService.exportWarehouseInventory(inventoryId, payload);
       if (!mountedRef.current) return;
       const result = response.data;
       if (!response.success || !result || result.type !== payload.type ||
-          result.source?.inventory_id !== INVENTORY_ID || result.source?.inventory_branch_id !== BRANCH_ID || !result.destination ||
+          result.source?.inventory_id !== inventoryId || result.source?.inventory_branch_id !== sourceBranchId || !result.destination ||
+          (payload.type === "TRANSFER" && result.destination.inventory_branch_id !== payload.destinationBranchId) ||
           !Array.isArray(result.items) || result.total_quantity !== payload.serialIds.length ||
           !Number.isSafeInteger(result.source_transaction_id)) {
         setError("Phản hồi xuất kho không hợp lệ. Hãy kiểm tra lịch sử giao dịch trước khi gửi lại.");
@@ -1633,11 +1706,11 @@ function ExportInventoryModal({ stocks, syncError, onClose, onSuccess, onRefresh
       if (axios.isAxiosError(err) && !err.response) {
         setError("Không nhận được phản hồi từ server. Giao dịch có thể đã được ghi nhận; hãy kiểm tra lịch sử xuất kho trước khi gửi lại.");
       } else {
-        const fallback = status === 403 ? "Bạn không có quyền xuất hàng tại Kho tổng." :
+        const fallback = status === 403 ? "Bạn không có quyền xuất hàng tại kho hiện tại." :
           status === 401 ? "Phiên đăng nhập đã hết hạn." :
           status === 404 ? "Không tìm thấy kho nhận hoặc Serial đã chọn." :
           status === 409 ? "Dữ liệu tồn kho hoặc Serial đã thay đổi. Hãy kiểm tra lại." :
-          "Không thể xuất hàng từ Kho tổng.";
+          "Không thể xuất hàng từ kho hiện tại.";
         setError(extractErrorMessage(err, fallback));
       }
       setConfirmed(false);
@@ -1658,7 +1731,7 @@ function ExportInventoryModal({ stocks, syncError, onClose, onSuccess, onRefresh
           <div className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-orange-50 text-orange-600"><Truck size={26} /></div>
           <div className="min-w-0 flex-1">
             <h2 id="warehouse-export-title" className="text-lg font-bold">Tạo phiếu xuất kho</h2>
-            <p className="mt-1 text-sm text-slate-500">Xuất hàng từ Kho tổng · Chọn nhiều SKU và Serial Number.</p>
+            <p className="mt-1 text-sm text-slate-500">Xuất hàng từ {warehouseName} · Chọn nhiều SKU và Serial Number.</p>
           </div>
           <button type="button" disabled={submitting} onClick={closeModal} aria-label="Đóng modal xuất kho" className="grid h-9 w-9 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 disabled:opacity-40"><X size={20} /></button>
         </div>
@@ -1675,15 +1748,20 @@ function ExportInventoryModal({ stocks, syncError, onClose, onSuccess, onRefresh
             <div>
               <label htmlFor="export-destination-branch" className="mb-2 block text-sm font-semibold text-slate-700">Chi nhánh nhận hàng <span className="text-rose-500">*</span></label>
               {branchLoading ? <div className="flex items-center gap-2 text-sm text-slate-500"><LoaderCircle size={17} className="animate-spin" /> Đang tải danh sách kho...</div> : branchError ? (
-                <div className="space-y-2">
-                  <div className="rounded-xl bg-amber-50 p-3 text-xs text-amber-800">{branchError} Bạn có thể nhập Branch ID thật; backend sẽ kiểm tra kho đích. <button type="button" onClick={() => { resetConfirmation(); setBranchRefresh((value) => value + 1); }} className="font-semibold underline">Tải lại</button></div>
-                  <input id="export-destination-branch" inputMode="numeric" value={branchId} onChange={(event) => { setBranchId(event.target.value); resetConfirmation(); }} placeholder="Nhập Branch ID (khác 10)" className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
-                </div>
+                <div role="alert" className="rounded-xl bg-amber-50 p-3 text-xs text-amber-800">{branchError} <button type="button" onClick={() => { resetConfirmation(); setBranchRefresh((value) => value + 1); }} className="font-semibold underline">Tải lại</button></div>
               ) : (
-                <select id="export-destination-branch" value={branchId} onChange={(event) => { setBranchId(event.target.value); resetConfirmation(); }} className={`${SELECT_CLASS} w-full`}>
-                  <option value="">{warehouses.length ? "Chọn chi nhánh nhận hàng" : "Không có kho nhận khả dụng"}</option>
-                  {warehouses.map((warehouse) => <option key={warehouse.inventory_id} value={warehouse.inventory_branch_id}>Chi nhánh #{warehouse.inventory_branch_id} · Kho #{warehouse.inventory_id}</option>)}
-                </select>
+                <div className="space-y-2">
+                  {manualBranch ? (
+                    <input id="export-destination-branch" inputMode="numeric" value={branchId} onChange={(event) => { setBranchId(event.target.value); resetConfirmation(); }} placeholder={`Nhập Branch ID (khác ${sourceBranchId})`} className="h-10 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
+                  ) : (
+                    <select id="export-destination-branch" value={branchId} onChange={(event) => { setBranchId(event.target.value); resetConfirmation(); }} className={`${SELECT_CLASS} w-full`}>
+                      <option value="">Chọn chi nhánh nhận hàng</option>
+                      {warehouses.map((warehouse) => <option key={warehouse.inventory_id} value={warehouse.inventory_branch_id}>{warehouse.warehouse_name} · Chi nhánh #{warehouse.inventory_branch_id}</option>)}
+                    </select>
+                  )}
+                  {warehouses.length > 0 && <button type="button" onClick={() => { setManualBranch((value) => !value); setBranchId(""); resetConfirmation(); }} className="text-xs font-semibold text-blue-600 hover:underline">{manualBranch ? "Chọn từ danh sách kho" : "Nhập Branch ID khác"}</button>}
+                  {manualBranch && <p className="text-xs text-slate-500">Backend sẽ kiểm tra kho đích khi xác nhận điều chuyển.</p>}
+                </div>
               )}
             </div>
           ) : (
@@ -1732,7 +1810,7 @@ function ExportInventoryModal({ stocks, syncError, onClose, onSuccess, onRefresh
             <div className="rounded-xl border border-orange-100 bg-orange-50 p-3 text-orange-700"><p className="text-xs">Tổng Serial đã chọn</p><p className="mt-1 text-xl font-bold">{formatNumber(selectedIds.length)}</p></div>
           </div>
           {!!selectedGroups.length && <div className="max-h-40 space-y-2 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3"><p className="text-xs font-bold text-slate-600">Tóm tắt xuất theo SKU</p>{selectedGroups.map(({ stock, quantity }) => <div key={stock.inventory_sku_id} className="flex flex-wrap justify-between gap-2 border-t border-slate-200 pt-2 text-xs"><span className="break-all font-medium">{stock.inventory_sku_code}</span><span className={quantity > stock.inventory_stock_quantity ? "font-semibold text-rose-600" : "text-slate-600"}>Xuất {formatNumber(quantity)} · tồn {formatNumber(stock.inventory_stock_quantity)} → {formatNumber(stock.inventory_stock_quantity - quantity)}</span></div>)}</div>}
-          {!!invalidIds.length && <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">{invalidIds.length} Serial đã không còn AVAILABLE tại Kho tổng. <button type="button" onClick={() => changeSelection(selectedIds.filter((id) => availableById.has(id)))} className="font-semibold underline">Bỏ các Serial không hợp lệ</button></div>}
+          {!!invalidIds.length && <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">{invalidIds.length} Serial đã không còn AVAILABLE tại kho hiện tại. <button type="button" onClick={() => changeSelection(selectedIds.filter((id) => availableById.has(id)))} className="font-semibold underline">Bỏ các Serial không hợp lệ</button></div>}
           {!!insufficient.length && <div role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">Số lượng đã chọn vượt tồn kho của {insufficient.map(({ stock }) => stock.inventory_sku_code).join(", ")}. Vui lòng giảm số lượng.</div>}
           {syncError && <div role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">Không thể đồng bộ dữ liệu kho: {syncError}. Hãy đợi đồng bộ thành công hoặc <button type="button" onClick={onRefresh} className="font-semibold underline">thử lại</button>.</div>}
           {error && <div role="alert" className="flex items-start gap-3 rounded-xl border border-rose-200 bg-rose-50 p-3"><AlertCircle size={20} className="shrink-0 text-rose-600" /><div><p className="text-sm font-bold text-rose-800">Không thể xác nhận xuất kho</p><p className="mt-1 text-sm text-rose-700">{error}</p></div></div>}
@@ -1751,7 +1829,7 @@ function ExportInventoryModal({ stocks, syncError, onClose, onSuccess, onRefresh
 // EXPORT INVENTORY RESULT COMPONENT
 // ======================================================
 
-function ExportInventoryResult({ result, onClose }: { result: ExportCentralWarehouseInventoryResult; onClose: () => void }) {
+function ExportInventoryResult({ result, onClose }: { result: ExportWarehouseInventoryResult; onClose: () => void }) {
   return (
     <div role="status" aria-live="polite" className="fixed bottom-6 right-4 z-50 max-h-[75dvh] w-[calc(100%_-_2rem)] max-w-md overflow-y-auto rounded-2xl border border-emerald-200 bg-white p-4 shadow-xl sm:right-6">
       <div className="flex items-start gap-3">
@@ -1761,7 +1839,7 @@ function ExportInventoryResult({ result, onClose }: { result: ExportCentralWareh
       </div>
       <div className="mt-3 grid grid-cols-2 gap-2"><div className="rounded-xl bg-emerald-50 p-3 text-emerald-700"><p className="text-xs">Sản phẩm đã xuất</p><p className="text-xl font-bold">{formatNumber(result.total_quantity)}</p></div><div className="rounded-xl bg-blue-50 p-3 text-blue-700"><p className="text-xs">Số SKU</p><p className="text-xl font-bold">{formatNumber(result.total_skus)}</p></div></div>
       <p className="mt-3 text-xs text-slate-600">Giao dịch xuất: <strong>#{result.source_transaction_id}</strong>{result.destination_transaction_id !== null && <> · Giao dịch nhận: <strong>#{result.destination_transaction_id}</strong></>}</p>
-      <div className="mt-3 max-h-44 space-y-2 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3">{result.items.map((item) => <div key={item.inventory_sku_id} className="border-b border-slate-200 pb-2 last:border-0 last:pb-0"><p className="break-all text-xs font-semibold text-slate-700">{item.inventory_sku_code}</p><p className="mt-1 text-xs text-slate-500">Xuất {formatNumber(item.quantity)} · Kho tổng: {formatNumber(item.source_quantity_before)} → {formatNumber(item.source_quantity_after)}</p>{item.destination_quantity_before !== null && item.destination_quantity_after !== null && <p className="mt-1 text-xs text-emerald-700">Kho nhận: {formatNumber(item.destination_quantity_before)} → {formatNumber(item.destination_quantity_after)}</p>}</div>)}</div>
+      <div className="mt-3 max-h-44 space-y-2 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3">{result.items.map((item) => <div key={item.inventory_sku_id} className="border-b border-slate-200 pb-2 last:border-0 last:pb-0"><p className="break-all text-xs font-semibold text-slate-700">{item.inventory_sku_code}</p><p className="mt-1 text-xs text-slate-500">Xuất {formatNumber(item.quantity)} · {result.source.name}: {formatNumber(item.source_quantity_before)} → {formatNumber(item.source_quantity_after)}</p>{item.destination_quantity_before !== null && item.destination_quantity_after !== null && <p className="mt-1 text-xs text-emerald-700">Kho nhận: {formatNumber(item.destination_quantity_before)} → {formatNumber(item.destination_quantity_after)}</p>}</div>)}</div>
     </div>
   );
 }
@@ -1771,12 +1849,15 @@ function ExportInventoryResult({ result, onClose }: { result: ExportCentralWareh
 // ======================================================
 
 function CreateSkuModal({
+  warehouse,
   onClose,
   onSuccess,
 }: {
+  warehouse: WarehouseReference;
   onClose: () => void;
-  onSuccess: (result: CreateCentralWarehouseSkusResult) => void;
+  onSuccess: (result: CreateWarehouseSkusResult) => void;
 }) {
+  const { inventory_id: inventoryId, inventory_branch_id: branchId, warehouse_name: warehouseName } = warehouse;
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const submitLock = useRef(false);
@@ -1823,9 +1904,9 @@ function CreateSkuModal({
     requestRef.current = controller;
     try {
       // Không loại mã lặp ở FE: BE sẽ báo cáo chính xác từng mã bị bỏ qua.
-      const response = await adminInventoryService.createCentralWarehouseSkus({ skus }, controller.signal);
+      const response = await adminInventoryService.createWarehouseSkus(inventoryId, { skus }, controller.signal);
       if (controller.signal.aborted) return;
-      if (!response.success || !response.data || !Array.isArray(response.data.created_stocks) || !Array.isArray(response.data.skipped_skus)) {
+      if (!response.success || !response.data || !Array.isArray(response.data.created_stocks) || !Array.isArray(response.data.skipped_skus) || response.data.created_stocks.some((stock) => stock.inventory_id !== inventoryId || stock.inventory_branch_id !== branchId)) {
         setError(response.message || "Kết quả thêm SKU không hợp lệ. Hãy kiểm tra danh sách kho trước khi thử lại.");
         return;
       }
@@ -1833,10 +1914,10 @@ function CreateSkuModal({
     } catch (err: unknown) {
       if (controller.signal.aborted) return;
       const status = axios.isAxiosError(err) ? err.response?.status : undefined;
-      let fallback = "Không thể thêm SKU vào Kho tổng. Vui lòng thử lại.";
-      if (status === 403) fallback = "Bạn không có quyền thêm SKU vào Kho tổng.";
+      let fallback = "Không thể thêm SKU vào kho hiện tại. Vui lòng thử lại.";
+      if (status === 403) fallback = "Bạn không có quyền thêm SKU vào kho hiện tại.";
       else if (status === 401) fallback = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.";
-      else if (status === 404) fallback = "Không tìm thấy Kho tổng hoặc API thêm nhiều SKU.";
+      else if (status === 404) fallback = "Không tìm thấy kho hiện tại hoặc API thêm nhiều SKU.";
       else if (axios.isAxiosError(err) && !err.response) fallback = "Không nhận được phản hồi. Hãy kiểm tra danh sách kho trước khi gửi lại.";
       setError(extractErrorMessage(err, fallback));
     } finally {
@@ -1859,14 +1940,14 @@ function CreateSkuModal({
           <div className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-blue-50 text-blue-600"><PackagePlus size={25} /></div>
           <div className="min-w-0 flex-1">
             <h2 id="warehouse-create-sku-title" className="text-lg font-bold text-slate-800">Thêm SKU hàng loạt</h2>
-            <p className="mt-1 text-sm text-slate-500">Đăng ký nhiều mã SKU vào Kho tổng chỉ với một thao tác.</p>
+            <p className="mt-1 text-sm text-slate-500">Đăng ký nhiều mã SKU vào kho hiện tại chỉ với một thao tác.</p>
           </div>
           <button type="button" disabled={submitting} onClick={closeModal} aria-label="Đóng modal" className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"><X size={20} /></button>
         </div>
         <div className="space-y-4 p-5">
           <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
             <Warehouse size={21} className="shrink-0 text-blue-600" />
-            <div><p className="text-sm font-semibold text-slate-700">Kho tổng</p><p className="mt-0.5 text-xs text-slate-500">Inventory ID: {INVENTORY_ID} · Branch ID: {BRANCH_ID}</p></div>
+            <div><p className="text-sm font-semibold text-slate-700">{warehouseName}</p><p className="mt-0.5 text-xs text-slate-500">Inventory ID: {inventoryId} · Branch ID: {branchId}</p></div>
           </div>
           <div>
             <label htmlFor="warehouse-bulk-skus" className="mb-2 block text-sm font-semibold text-slate-700">Danh sách mã SKU <span className="text-rose-500">*</span></label>
@@ -1883,7 +1964,7 @@ function CreateSkuModal({
               <div className="min-w-0"><p className="text-sm font-semibold text-rose-800">Không thể thêm SKU</p><p className="mt-1 break-words text-sm text-rose-700">{error || (invalidLength ? `Mỗi mã SKU tối đa ${MAX_SKU_LENGTH} ký tự.` : `Vui lòng giảm xuống tối đa ${MAX_BATCH_SIZE} SKU.`)}</p></div>
             </div>
           )}
-          <div className="flex items-start gap-2.5 rounded-xl border border-blue-100 bg-blue-50 p-3 text-blue-700"><AlertCircle size={17} className="mt-0.5 shrink-0" /><p className="text-xs leading-relaxed">SKU đã tồn tại trong Kho tổng và các mã lặp sẽ được bỏ qua. SKU mới có tồn kho ban đầu bằng 0; chưa tạo Serial Number hoặc giao dịch nhập kho.</p></div>
+          <div className="flex items-start gap-2.5 rounded-xl border border-blue-100 bg-blue-50 p-3 text-blue-700"><AlertCircle size={17} className="mt-0.5 shrink-0" /><p className="text-xs leading-relaxed">SKU đã tồn tại trong kho hiện tại và các mã lặp sẽ được bỏ qua. SKU mới có tồn kho ban đầu bằng 0; chưa tạo Serial Number hoặc giao dịch nhập kho.</p></div>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-3 border-t border-slate-100 bg-slate-50 p-5">
           <button type="button" disabled={submitting} onClick={closeModal} className={BUTTON_CLASS}>Hủy bỏ</button>
@@ -1902,18 +1983,21 @@ function CreateSkuModal({
 // ======================================================
 
 function UpdateSkuModal({
+  warehouse,
   skuId,
   originalCode,
   stock,
   onClose,
   onSuccess,
 }: {
+  warehouse: WarehouseReference;
   skuId: number;
   originalCode: string;
-  stock: CentralWarehouseStock | undefined;
+  stock: WarehouseStock | undefined;
   onClose: () => void;
-  onSuccess: (result: UpdateCentralWarehouseSkuResult, message: string) => void;
+  onSuccess: (result: UpdateWarehouseSkuResult, message: string) => void;
 }) {
+  const { inventory_id: inventoryId, inventory_branch_id: branchId } = warehouse;
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const submitLock = useRef(false);
@@ -1924,7 +2008,7 @@ function UpdateSkuModal({
 
   const newSku = sku.trim();
   const blockedReason = !stock
-    ? "SKU không còn xuất hiện trong Kho tổng. Vui lòng kiểm tra lại danh sách."
+    ? "SKU không còn xuất hiện trong kho hiện tại. Vui lòng kiểm tra lại danh sách."
     : stock.inventory_sku_code !== originalCode
       ? "Mã SKU đã thay đổi. Vui lòng đóng và mở lại cửa sổ chỉnh sửa."
       : stock.inventory_stock_quantity !== 0
@@ -1974,13 +2058,13 @@ function UpdateSkuModal({
 
     try {
       // PATCH không cần AbortSignal; việc hủy request không rollback DB.
-      const response = await adminInventoryService.updateCentralWarehouseSku(skuId, { sku: newSku });
+      const response = await adminInventoryService.updateWarehouseSku(inventoryId, skuId, { sku: newSku });
       if (!mountedRef.current) return;
       const result = response.data;
       if (!response.success || !result || result.old_inventory_sku_id !== skuId ||
           !Number.isSafeInteger(result.inventory_sku_id) || result.inventory_sku_id <= 0 ||
-          result.inventory_sku_code !== newSku || result.inventory_id !== INVENTORY_ID ||
-          result.inventory_branch_id !== BRANCH_ID || !result.serial_statistics || !Array.isArray(result.serials)) {
+          result.inventory_sku_code !== newSku || result.inventory_id !== inventoryId ||
+          result.inventory_branch_id !== branchId || !result.serial_statistics || !Array.isArray(result.serials)) {
         setError(response.message && !response.success ? response.message : "Phản hồi cập nhật không hợp lệ. Hãy kiểm tra danh sách kho trước khi thử lại.");
         return;
       }
@@ -1991,8 +2075,8 @@ function UpdateSkuModal({
       let fallback = "Không thể cập nhật SKU. Vui lòng thử lại.";
       if (status === 400) fallback = "Mã SKU mới không hợp lệ.";
       else if (status === 401) fallback = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.";
-      else if (status === 403) fallback = "Bạn không có quyền cập nhật SKU trong Kho tổng.";
-      else if (status === 404) fallback = "Không tìm thấy SKU trong Kho tổng.";
+      else if (status === 403) fallback = "Bạn không có quyền cập nhật SKU trong kho hiện tại.";
+      else if (status === 404) fallback = "Không tìm thấy SKU trong kho hiện tại.";
       else if (status === 409) fallback = "SKU đã tồn tại hoặc không đủ điều kiện chỉnh sửa. Vui lòng kiểm tra lại.";
       else if (axios.isAxiosError(err) && !err.response) fallback = "Không nhận được phản hồi. Hãy kiểm tra danh sách kho trước khi gửi lại.";
       setError(extractErrorMessage(err, fallback));
@@ -2017,7 +2101,7 @@ function UpdateSkuModal({
           </div>
           <div className="min-w-0 flex-1">
             <h2 id="warehouse-update-sku-title" className="text-lg font-bold text-slate-800">Cập nhật SKU</h2>
-            <p className="mt-1 text-sm text-slate-500">Chỉnh sửa mã SKU đã đăng ký tại Kho tổng.</p>
+            <p className="mt-1 text-sm text-slate-500">Chỉnh sửa mã SKU đã đăng ký tại kho hiện tại.</p>
           </div>
           <button type="button" disabled={submitting} onClick={closeModal} aria-label="Đóng modal cập nhật" className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"><X size={20} /></button>
         </div>
@@ -2027,7 +2111,7 @@ function UpdateSkuModal({
             <div className="flex items-start gap-3">
               <div className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-600"><Package size={21} /></div>
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-medium text-slate-500">Mã SKU hiện tại · Kho tổng</p>
+                <p className="text-xs font-medium text-slate-500">Mã SKU hiện tại · Kho hiện tại</p>
                 <p className="mt-1 break-all text-sm font-bold text-slate-800">{originalCode}</p>
                 <p className="mt-1 text-xs text-slate-400">SKU ID: {skuId}</p>
               </div>
@@ -2067,7 +2151,7 @@ function UpdateSkuModal({
           )}
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-100 bg-amber-50 p-3 text-amber-800">
             <AlertCircle size={18} className="mt-0.5 shrink-0" />
-            <p className="text-xs leading-relaxed">Chỉ được chỉnh sửa SKU có tồn kho bằng 0, chưa có Serial Number và chưa có giao dịch tại Kho tổng. Backend sẽ kiểm tra quyền, lịch sử giao dịch và trùng mã trước khi lưu. Thao tác không đổi mã SKU ở các kho khác.</p>
+            <p className="text-xs leading-relaxed">Chỉ được chỉnh sửa SKU có tồn kho bằng 0, chưa có Serial Number và chưa có giao dịch tại kho hiện tại. Backend sẽ kiểm tra quyền, lịch sử giao dịch và trùng mã trước khi lưu. Thao tác không đổi mã SKU ở các kho khác.</p>
           </div>
         </div>
 
@@ -2092,9 +2176,9 @@ function CreateSerialModal({
   onClose,
   onSuccess,
 }: {
-  stock: CentralWarehouseStock;
+  stock: WarehouseStock;
   onClose: () => void;
-  onSuccess: (result: CreateCentralWarehouseSerialsResult) => void;
+  onSuccess: (result: CreateWarehouseSerialsResult) => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -2151,7 +2235,8 @@ function CreateSerialModal({
     try {
       // Gửi cả mã lặp để Backend trả về đầy đủ lý do bỏ qua.
       // Không tự hủy POST: hủy chờ ở FE không rollback giao dịch đã chạy ở BE.
-      const response = await adminInventoryService.createCentralWarehouseSerials(
+      const response = await adminInventoryService.createWarehouseSerials(
+        stock.inventory_id,
         stock.inventory_sku_id,
         { serialNumbers, source: source.trim() || undefined },
       );
@@ -2159,8 +2244,10 @@ function CreateSerialModal({
       const result = response.data;
       if (!response.success || !result ||
           result.inventory_id !== stock.inventory_id ||
+          result.inventory_branch_id !== stock.inventory_branch_id ||
           result.inventory_sku_id !== stock.inventory_sku_id ||
           !Array.isArray(result.created_serials) || !Array.isArray(result.skipped_serials) ||
+          result.created_serials.some((serial) => serial.inventory_id !== stock.inventory_id || serial.inventory_sku_id !== stock.inventory_sku_id) ||
           !Number.isFinite(result.inventory_stock_quantity_after) ||
           result.total_created !== result.created_serials.length ||
           result.total_skipped !== result.skipped_serials.length) {
@@ -2173,8 +2260,8 @@ function CreateSerialModal({
       const status = axios.isAxiosError(err) ? err.response?.status : undefined;
       let fallback = "Không thể thêm Serial Number. Vui lòng thử lại.";
       if (status === 401) fallback = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.";
-      else if (status === 403) fallback = "Bạn không có quyền thêm Serial Number vào Kho tổng.";
-      else if (status === 404) fallback = "SKU không còn thuộc Kho tổng hoặc API không tồn tại.";
+      else if (status === 403) fallback = "Bạn không có quyền thêm Serial Number vào kho hiện tại.";
+      else if (status === 404) fallback = "SKU không còn thuộc kho hiện tại hoặc API không tồn tại.";
       else if (status === 409) fallback = "Dữ liệu kho đang thay đổi. Vui lòng kiểm tra và thử lại.";
       else if (axios.isAxiosError(err) && !err.response) fallback = "Không nhận được phản hồi. Hãy kiểm tra danh sách Serial trước khi gửi lại.";
       setError(extractErrorMessage(err, fallback));
@@ -2197,7 +2284,7 @@ function CreateSerialModal({
           <div className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-violet-50 text-violet-600"><ScanBarcode size={26} /></div>
           <div className="min-w-0 flex-1">
             <h2 id="warehouse-create-serial-title" className="text-lg font-bold text-slate-800">Thêm Serial Number</h2>
-            <p className="mt-1 text-sm text-slate-500">Nhập hàng cho SKU đang xem tại Kho tổng.</p>
+            <p className="mt-1 text-sm text-slate-500">Nhập hàng cho SKU đang xem tại kho hiện tại.</p>
           </div>
           <button type="button" disabled={submitting} onClick={closeModal} aria-label="Đóng modal thêm Serial" className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"><X size={20} /></button>
         </div>
@@ -2205,7 +2292,7 @@ function CreateSerialModal({
           <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3">
             <div className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-600"><Package size={22} /></div>
             <div className="min-w-0 flex-1">
-              <p className="text-xs text-slate-500">SKU hiện tại · Kho tổng</p>
+              <p className="text-xs text-slate-500">SKU hiện tại · Kho hiện tại</p>
               <p className="mt-1 break-all text-sm font-bold text-slate-800">{stock.inventory_sku_code}</p>
               <p className="mt-1 text-xs text-slate-500">SKU ID: {stock.inventory_sku_id} · Tồn kho: {formatNumber(stock.inventory_stock_quantity)}</p>
             </div>
@@ -2253,7 +2340,7 @@ function CreateSerialModal({
 // ======================================================
 
 function SerialImportResult({ result, onClose }: {
-  result: CreateCentralWarehouseSerialsResult;
+  result: CreateWarehouseSerialsResult;
   onClose: () => void;
 }) {
   const hasNew = result.total_created > 0;
@@ -2300,10 +2387,10 @@ function UpdateSerialModal({
   onClose,
   onSuccess,
 }: {
-  stock: CentralWarehouseStock;
-  original: CentralWarehouseSerial;
+  stock: WarehouseStock;
+  original: WarehouseSerial;
   onClose: () => void;
-  onSuccess: (result: UpdateCentralWarehouseSerialResult, message: string) => void;
+  onSuccess: (result: UpdateWarehouseSerialResult, message: string) => void;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -2324,7 +2411,7 @@ function UpdateSerialModal({
   const quantityBefore = stock.inventory_stock_quantity;
   const quantityAfter = quantityBefore + quantityChange;
   const blockedReason = !current
-    ? "Serial không còn thuộc SKU này tại Kho tổng. Vui lòng đóng cửa sổ và kiểm tra lại."
+    ? "Serial không còn thuộc SKU này tại kho hiện tại. Vui lòng đóng cửa sổ và kiểm tra lại."
     : !isEditableSerialStatus(originalStatus) || !isEditableSerialStatus(current.status.inventory_sku_serial_status_code)
       ? "Không thể chỉnh sửa Serial đang được đặt hoặc đã bán."
       : current.inventory_sku_serial_number !== original.inventory_sku_serial_number || current.status.inventory_sku_serial_status_code !== originalStatus
@@ -2374,7 +2461,7 @@ function UpdateSerialModal({
     setError("");
     try {
       // Chỉ gửi trường thực sự thay đổi. Backend kiểm tra quyền và trùng toàn hệ thống.
-      const response = await adminInventoryService.updateCentralWarehouseSerial(serialId, {
+      const response = await adminInventoryService.updateWarehouseSerial(stock.inventory_id, serialId, {
         serialNumber: nameChanged ? newSerialNumber : undefined,
         status: statusChanged ? status : undefined,
       });
@@ -2396,8 +2483,8 @@ function UpdateSerialModal({
       const httpStatus = axios.isAxiosError(err) ? err.response?.status : undefined;
       let fallback = "Không thể cập nhật Serial Number. Vui lòng thử lại.";
       if (httpStatus === 401) fallback = "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.";
-      else if (httpStatus === 403) fallback = "Bạn không có quyền cập nhật Serial Number tại Kho tổng.";
-      else if (httpStatus === 404) fallback = "Không tìm thấy Serial Number tại Kho tổng hoặc API không tồn tại.";
+      else if (httpStatus === 403) fallback = "Bạn không có quyền cập nhật Serial Number tại kho hiện tại.";
+      else if (httpStatus === 404) fallback = "Không tìm thấy Serial Number tại kho hiện tại hoặc API không tồn tại.";
       else if (httpStatus === 409) fallback = "Serial bị trùng hoặc dữ liệu kho đã thay đổi. Vui lòng kiểm tra lại.";
       else if (axios.isAxiosError(err) && !err.response) fallback = "Không nhận được phản hồi. Hãy kiểm tra danh sách Serial trước khi gửi lại.";
       setError(extractErrorMessage(err, fallback));
@@ -2420,7 +2507,7 @@ function UpdateSerialModal({
           <div className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-amber-50 text-amber-600"><Pencil size={24} /></div>
           <div className="min-w-0 flex-1">
             <h2 id="warehouse-update-serial-title" className="text-lg font-bold text-slate-800">Cập nhật Serial Number</h2>
-            <p className="mt-1 text-sm text-slate-500">Chỉnh sửa mã và trạng thái Serial tại Kho tổng.</p>
+            <p className="mt-1 text-sm text-slate-500">Chỉnh sửa mã và trạng thái Serial tại kho hiện tại.</p>
           </div>
           <button type="button" disabled={submitting} onClick={closeModal} aria-label="Đóng modal cập nhật Serial" className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"><X size={20} /></button>
         </div>
@@ -2429,7 +2516,7 @@ function UpdateSerialModal({
             <div className="flex items-start gap-3">
               <div className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-violet-50 text-violet-600"><ScanBarcode size={21} /></div>
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-medium text-slate-500">SKU · Kho tổng</p>
+                <p className="text-xs font-medium text-slate-500">SKU · Kho hiện tại</p>
                 <p className="mt-1 break-all text-sm font-bold text-slate-800">{stock.inventory_sku_code}</p>
                 <p className="mt-1 text-xs text-slate-500">SKU ID: {stock.inventory_sku_id} · Serial ID: {serialId}</p>
               </div>
@@ -2469,7 +2556,7 @@ function UpdateSerialModal({
           )}
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-100 bg-amber-50 p-3 text-amber-800">
             <AlertCircle size={18} className="mt-0.5 shrink-0" />
-            <p className="text-xs leading-relaxed">Chỉ cho phép chỉnh sửa AVAILABLE và CANCELLED. Đổi sang CANCELLED giảm tồn kho tổng; đổi sang AVAILABLE tăng tồn kho tổng. Chỉ sửa mã không làm đổi tồn kho. Số lượng cuối cùng do Backend xác nhận.</p>
+            <p className="text-xs leading-relaxed">Chỉ cho phép chỉnh sửa AVAILABLE và CANCELLED. Đổi sang CANCELLED giảm tồn kho hiện tại; đổi sang AVAILABLE tăng tồn kho hiện tại. Chỉ sửa mã không làm đổi tồn kho. Số lượng cuối cùng do Backend xác nhận.</p>
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-3 border-t border-slate-100 bg-slate-50 p-5">
@@ -2497,11 +2584,11 @@ function SerialModal({
   isRefreshing,
   error,
 }: {
-  stock: CentralWarehouseStock;
+  stock: WarehouseStock;
   onClose: () => void;
   onRefresh: () => void;
-  onCreateSerialsSuccess: (result: CreateCentralWarehouseSerialsResult) => void;
-  onUpdateSerialSuccess: (result: UpdateCentralWarehouseSerialResult) => void;
+  onCreateSerialsSuccess: (result: CreateWarehouseSerialsResult) => void;
+  onUpdateSerialSuccess: (result: UpdateWarehouseSerialResult) => void;
   isRefreshing: boolean;
   error: string;
 }) {
@@ -2562,11 +2649,11 @@ function SerialList({
   isRefreshing,
   error,
 }: {
-  stock: CentralWarehouseStock;
+  stock: WarehouseStock;
   onClose: () => void;
   onRefresh: () => void;
-  onCreateSerialsSuccess: (result: CreateCentralWarehouseSerialsResult) => void;
-  onUpdateSerialSuccess: (result: UpdateCentralWarehouseSerialResult) => void;
+  onCreateSerialsSuccess: (result: CreateWarehouseSerialsResult) => void;
+  onUpdateSerialSuccess: (result: UpdateWarehouseSerialResult) => void;
   isRefreshing: boolean;
   error: string;
 }) {
@@ -2582,13 +2669,13 @@ function SerialList({
 
   const [currentPage, setCurrentPage] = useState(1);
   const [showAddSerialModal, setShowAddSerialModal] = useState(false);
-  const [serialResult, setSerialResult] = useState<CreateCentralWarehouseSerialsResult | null>(null);
+  const [serialResult, setSerialResult] = useState<CreateWarehouseSerialsResult | null>(null);
   const [newSerialIds, setNewSerialIds] = useState<number[]>([]);
   // Giữ bản gốc khi mở modal để phát hiện thay đổi từ polling.
-  const [editingSerial, setEditingSerial] = useState<CentralWarehouseSerial | null>(null);
-  const [serialUpdate, setSerialUpdate] = useState<{ result: UpdateCentralWarehouseSerialResult; message: string } | null>(null);
+  const [editingSerial, setEditingSerial] = useState<WarehouseSerial | null>(null);
+  const [serialUpdate, setSerialUpdate] = useState<{ result: UpdateWarehouseSerialResult; message: string } | null>(null);
 
-  function handleSerialUpdateSuccess(result: UpdateCentralWarehouseSerialResult, message: string) {
+  function handleSerialUpdateSuccess(result: UpdateWarehouseSerialResult, message: string) {
     onUpdateSerialSuccess(result);
     setEditingSerial(null);
     setSerialResult(null);
@@ -2600,7 +2687,7 @@ function SerialList({
     setCurrentPage(1);
   }
 
-  function handleSerialSuccess(result: CreateCentralWarehouseSerialsResult) {
+  function handleSerialSuccess(result: CreateWarehouseSerialsResult) {
     onCreateSerialsSuccess(result);
     setShowAddSerialModal(false);
     setSerialResult(result);
@@ -2931,7 +3018,7 @@ function SerialTableRow({
   onEdit,
   recentlyUpdated,
 }: {
-  serial: CentralWarehouseSerial;
+  serial: WarehouseSerial;
   skuCode: string;
   index: number;
   onEdit: () => void;
@@ -3227,4 +3314,3 @@ function Pagination({
     </div>
   );
 }
-
