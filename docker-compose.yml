@@ -380,6 +380,32 @@ services:
     depends_on:
       postgresdb:
         condition: service_healthy
+
+  ai-service-multi-agent:
+    image: ai-service-multi-agent:v1
+    build:
+      context: ./backend/ai-service-multi-agent
+      dockerfile: Dockerfile
+    container_name: ai-service-multi-agent
+    restart: unless-stopped
+    ports:
+      - "3011:3011"
+    env_file:
+      - ./backend/ai-service-multi-agent/.env
+    environment:
+      MULTI_AGENT_SERVICE_MONGODB_URI: "mongodb://root:password@mongodb_ai_service:27017/multi_agent_service?authSource=admin"
+      USER_SERVICE_URL: "http://user-service:3001"
+      CUSTOMER_SERVICE_URL: "http://customer-service:3002"
+      PRODUCT_SERVICE_URL: "http://product-service:3003"
+      CART_SERVICE_URL: "http://cart-service:3004"
+      BRANCH_SERVICE_URL: "http://branch-service:3005"
+      INVENTORY_SERVICE_URL: "http://inventory-service:3006"
+      ORDER_SERVICE_URL: "http://order-service:3007"
+      PROMOTION_SERVICE_URL: "http://promotion-service:3008"
+      WARRANTY_SERVICE_URL: "http://warranty-service:3010"
+    depends_on:
+      mongodb_ai_service:
+        condition: service_healthy
       
   nginx:
     image: nginx:alpine
