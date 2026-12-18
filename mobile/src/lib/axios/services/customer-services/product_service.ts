@@ -8,6 +8,13 @@ export type ProductListFilters = {
   ssd?: string;
 };
 
+export type SearchProduct = {
+  _id: string;
+  name: string;
+  image?: string;
+  variants: { slug: string; price: number }[];
+};
+
 export const customerProductService = {
   // ======================================== PRODUCT MODULE =================================================//
 
@@ -110,7 +117,17 @@ export const customerProductService = {
     return response.data;
   },
 
-  // 8. (GET) CATEGORY LIST
+  // 8. (GET) SEARCH PRODUCTS BY NAME
+  async searchProducts(keyword: string, signal?: AbortSignal) {
+    const response = await customerAxios.get<{ products: SearchProduct[] }>(
+      `${CUSTOMER_URLS.product}/search-products`,
+      { params: { keyword }, signal },
+    );
+
+    return response.data;
+  },
+
+  // 9. (GET) CATEGORY LIST
   async getCategoryList() {
     const response = await customerAxios.get(
       `${CUSTOMER_URLS.product}/category-list`,
