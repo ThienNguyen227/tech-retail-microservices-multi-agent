@@ -1,6 +1,5 @@
 import { Stack } from 'expo-router';
 import { useState } from 'react';
-import { View } from 'react-native';
 
 import CustomerHeader from '@/components/customer-header';
 import CustomerBottom from '@/components/customer-bottom';
@@ -16,15 +15,14 @@ export default function StoreLayout() {
     <CustomerToastProvider>
       <ProductCompareProvider>
         <StoreScrollToTopProvider bottomOffset={bottomHeight}>
-          <View className="flex-1">
-            <CustomerHeader />
+          <CustomerHeader>
             <Stack screenOptions={{ headerShown: false }} />
             <CustomerBottom
               onLayout={(event) =>
                 setBottomHeight(event.nativeEvent.layout.height)
               }
             />
-          </View>
+          </CustomerHeader>
           <AIChatbotMultiAgent bottomOffset={bottomHeight} />
         </StoreScrollToTopProvider>
       </ProductCompareProvider>
