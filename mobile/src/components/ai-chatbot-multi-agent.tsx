@@ -2,10 +2,10 @@
 import { isAxiosError } from 'axios';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
-  Bot, Check, MapPin, Menu, MessageCircle, Package, Pencil, Plus, RefreshCw, Send,
+  Bot, Check, MapPin, Menu, MessageCircle, Mic, Package, Pencil, Plus, RefreshCw, Send,
   ShoppingBag, ShoppingCart, Store, Trash2, TriangleAlert, Truck, Wallet, X,
 } from 'lucide-react-native';
-import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
   ActivityIndicator, Animated, DeviceEventEmitter, Easing, Keyboard, KeyboardAvoidingView, Modal,
   PanResponder, Platform, Pressable, ScrollView, Text, TextInput, useWindowDimensions, View, type PanResponderInstance,
@@ -31,6 +31,68 @@ type History = {
 
 const NEW_TITLE = 'Cuộc trò chuyện mới';
 const PROMPTS = ['Bạn có thể làm gì?', 'Xin chào, hãy giới thiệu về bạn'];
+const MESSAGE_MAX_LENGTH = 6000;
+
+// ==================== SPEECH TO TEXT ====================
+
+const SPEECH_RESULTS = 'android.speech.extra.RESULTS';
+
+function useChatSpeech(enabled: boolean, conversationId: string | null, onTranscript: (text: string) => void) {
+  const [active, setActive] = useState(false);
+  const [error, setError] = useState('');
+  const current = useRef<{ discard: boolean } | null>(null);
+
+  // Bỏ kết quả nếu người dùng đã rời chat. Hộp thoại Android tự quản lý micro.
+  const cancel = useCallback(() => {
+    if (current.current) current.current.discard = true;
+  }, []);
+
+  useEffect(() => cancel, [conversationId, enabled, cancel]);
+
+  async function start() {
+    if (!enabled || current.current || Platform.OS !== 'android') return;
+
+    const attempt = { discard: false };
+    current.current = attempt;
+    setActive(true);
+    setError('');
+
+    try {
+      const { startActivityAsync, ResultCode } = await import('expo-intent-launcher');
+      if (attempt.discard) return;
+
+      Keyboard.dismiss();
+      const result = await startActivityAsync('android.speech.action.RECOGNIZE_SPEECH', {
+        extra: {
+          'android.speech.extra.LANGUAGE_MODEL': 'free_form',
+          'android.speech.extra.LANGUAGE': 'vi-VN',
+          'android.speech.extra.MAX_RESULTS': 1,
+        },
+      });
+
+      if (attempt.discard || result.resultCode === ResultCode.Canceled) return;
+
+      const alternatives = asRecord(result.extra)[SPEECH_RESULTS];
+      const transcript = Array.isArray(alternatives)
+        ? alternatives.find((entry): entry is string => typeof entry === 'string' && !!entry.trim())
+        : undefined;
+      if (result.resultCode === ResultCode.Success && transcript) {
+        onTranscript(transcript.trim());
+      } else {
+        setError('Chưa nhận diện được giọng nói. Vui lòng thử lại.');
+      }
+    } catch {
+      if (!attempt.discard) {
+        setError('Không thể mở nhận diện giọng nói trên Android. Bạn có thể dùng micro trên bàn phím.');
+      }
+    } finally {
+      current.current = null;
+      setActive(false);
+    }
+  }
+
+  return { active, error, start, clearError: () => setError(''), cancel };
+}
 
 // ==================== HITL DISPLAY ====================
 
@@ -466,6 +528,10 @@ function ChatPanel({ loggedIn, visible, onClose }: { loggedIn: boolean; visible:
   const canSend = canInteract && (!activeId || activeHistory?.status === 'IDLE') && !messageError;
   const canResolve = canInteract && activeHistory?.status === 'WAITING_CONFIRMATION' && !messageError;
   const title = conversations.find((item) => item.conversation_id === activeId)?.title ?? NEW_TITLE;
+  const voice = useChatSpeech(visible && canSend && !sidebarOpen, activeId, (text) => {
+    setInput((draft) => [draft.trimEnd(), text].filter(Boolean).join(' ').slice(0, MESSAGE_MAX_LENGTH));
+  });
+  const sendDisabled = !canSend || voice.active || !input.trim();
 
   useEffect(() => {
     mounted.current = true;
@@ -533,6 +599,8 @@ function ChatPanel({ loggedIn, visible, onClose }: { loggedIn: boolean; visible:
   }, [activeId, historyVersion, sessionReady]);
 
   function selectConversation(id: string | null) {
+    voice.cancel();
+    voice.clearError();
     setHistory(null);
     setLoadingHistory(Boolean(id));
     setActiveId(id);
@@ -632,7 +700,8 @@ function ChatPanel({ loggedIn, visible, onClose }: { loggedIn: boolean; visible:
   // 4. POST - CHAT WITH MULTI AGENT
   function sendMessage() {
     const content = input.trim();
-    if (!content || !canSend) return;
+    if (sendDisabled) return;
+    voice.clearError();
     void run('send', async () => {
       setInput('');
       setPendingMessage(content);
@@ -724,7 +793,13 @@ function ChatPanel({ loggedIn, visible, onClose }: { loggedIn: boolean; visible:
   function closePanel() {
     if (dialog && !busy) setDialog(null);
     else if (sidebarOpen) setSidebarOpen(false);
-    else onClose();
+    else closeChat();
+  }
+
+  function closeChat() {
+    voice.cancel();
+    voice.clearError();
+    onClose();
   }
 
   return (
@@ -735,7 +810,7 @@ function ChatPanel({ loggedIn, visible, onClose }: { loggedIn: boolean; visible:
           <View className="flex-row items-center gap-3 bg-[#073b4c] px-4 pb-4 pt-3">
             <Pressable accessibilityRole="button" accessibilityLabel="Mở lịch sử hội thoại" disabled={!sessionReady}
               className="h-11 w-11 items-center justify-center rounded-lg bg-white/10"
-              onPress={() => { Keyboard.dismiss(); setSidebarOpen(true); }}>
+              onPress={() => { voice.cancel(); Keyboard.dismiss(); setSidebarOpen(true); }}>
               <Menu size={19} color="#ffffff" />
             </Pressable>
             <View className="flex-1">
@@ -746,7 +821,7 @@ function ChatPanel({ loggedIn, visible, onClose }: { loggedIn: boolean; visible:
                 <Text numberOfLines={1} className="mt-1 text-xs text-teal-100">{title}</Text>
               )}
             </View>
-            <Pressable accessibilityRole="button" accessibilityLabel="Đóng trợ lý AI" onPress={onClose}
+            <Pressable accessibilityRole="button" accessibilityLabel="Đóng trợ lý AI" onPress={closeChat}
               className="h-11 w-11 items-center justify-center rounded-full bg-white/15"><X size={20} color="#ffffff" /></Pressable>
           </View>
 
@@ -808,17 +883,34 @@ function ChatPanel({ loggedIn, visible, onClose }: { loggedIn: boolean; visible:
               </ScrollView>
 
               {/* MESSAGE INPUT */}
-              <View className="flex-row items-end gap-2 border-t border-slate-200 bg-white p-3">
-                <TextInput multiline maxLength={6000} editable={canSend} value={input} onChangeText={setInput}
-                  accessibilityLabel="Nội dung tin nhắn" placeholderTextColor="#94a3b8"
-                  placeholder={approvals.length ? 'Vui lòng xác nhận hoặc từ chối…' : 'Nhập câu hỏi của bạn…'}
-                  className="max-h-24 min-h-11 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700" />
-                <Pressable accessibilityRole="button" accessibilityLabel="Gửi tin nhắn"
-                  accessibilityState={{ disabled: !canSend || !input.trim() }} disabled={!canSend || !input.trim()}
-                  onPress={sendMessage}
-                  className="h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#087f8c] active:bg-[#066873] disabled:opacity-40">
-                  {operation === 'send' ? <ActivityIndicator size="small" color="white" /> : <Send size={17} color="white" />}
-                </Pressable>
+              <View className="gap-2 border-t border-slate-200 bg-white p-3">
+                {!!voice.error && (
+                  <View className="flex-row items-center gap-2 rounded-xl bg-rose-50 px-3 py-2">
+                    <Text accessibilityRole="alert" className="flex-1 text-xs text-rose-800">{voice.error}</Text>
+                    <Pressable accessibilityRole="button" accessibilityLabel="Đóng thông báo giọng nói" onPress={voice.clearError}
+                      hitSlop={8} className="h-8 w-8 items-center justify-center"><X size={16} color="#9f1239" /></Pressable>
+                  </View>
+                )}
+                <View className="flex-row items-end gap-2">
+                  <TextInput multiline maxLength={MESSAGE_MAX_LENGTH} editable={canSend && !voice.active} value={input} onChangeText={setInput}
+                    accessibilityLabel="Nội dung tin nhắn" placeholderTextColor="#94a3b8"
+                    placeholder={approvals.length ? 'Vui lòng xác nhận hoặc từ chối…' : 'Nhập câu hỏi của bạn…'}
+                    className="max-h-24 min-h-11 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700" />
+                  {Platform.OS === 'android' && (
+                    <Pressable accessibilityRole="button" accessibilityLabel="Nhập bằng giọng nói tiếng Việt"
+                      accessibilityState={{ disabled: !canSend || voice.active, busy: voice.active }}
+                      disabled={!canSend || voice.active} onPress={() => void voice.start()}
+                      className="h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-teal-200 bg-teal-50 active:bg-teal-100 disabled:opacity-50">
+                      {voice.active ? <ActivityIndicator size="small" color="#0f766e" /> : <Mic size={19} color="#0f766e" />}
+                    </Pressable>
+                  )}
+                  <Pressable accessibilityRole="button" accessibilityLabel="Gửi tin nhắn"
+                    accessibilityState={{ disabled: sendDisabled }} disabled={sendDisabled}
+                    onPress={sendMessage}
+                    className="h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#087f8c] active:bg-[#066873] disabled:opacity-40">
+                    {operation === 'send' ? <ActivityIndicator size="small" color="white" /> : <Send size={17} color="white" />}
+                  </Pressable>
+                </View>
               </View>
             </>
           )}
@@ -951,10 +1043,12 @@ function MessageBubble({ message }: { message: ConversationMessage }) {
 
   return (
     <View className={`max-w-[88%] rounded-2xl px-4 py-3 ${user ? 'self-end rounded-br-sm bg-[#087f8c]' : 'self-start rounded-bl-sm border border-slate-100 bg-white'}`}>
-      {cancel ? <CancelOrderConfirmation data={cancel} /> : cart ? (
+      {user ? (
+        <Text className="text-base leading-5 text-white">{message.content}</Text>
+      ) : cancel ? <CancelOrderConfirmation data={cancel} /> : cart ? (
         <CartConfirmation action={cart.action} data={cart.data} />
       ) : (
-        <MarkdownMessage user={user} content={isRawOrderConfirmation(message)
+        <MarkdownMessage user={false} content={isRawOrderConfirmation(message)
           ? 'Thông tin đơn hàng đã được gửi để bạn kiểm tra và xác nhận.' : message.content} />
       )}
       {!!time && <Text className={`mt-1 text-right text-[10px] ${user ? 'text-teal-100' : 'text-slate-500'}`}>{time}</Text>}
