@@ -1,4 +1,5 @@
-import { IsIn, IsOptional, IsString } from 'class-validator';
+import { IsIn, IsOptional, IsString, IsInt, Min, Max } from 'class-validator';
+import { Type } from 'class-transformer';
 
 export class GetEmployeeListDto {
   @IsOptional()
@@ -21,4 +22,12 @@ export class GetEmployeeListDto {
     message: 'Trạng thái nhân viên chỉ được phép là ACTIVE, INACTIVE hoặc BLOCKED.',
   })
   status?: string;
+
+  // Lọc theo chi nhánh.
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'ID chi nhánh phải là số nguyên.' })
+  @Min(1)
+  @Max(2147483647)
+  branchId?: number;
 }

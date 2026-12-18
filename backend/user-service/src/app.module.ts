@@ -26,6 +26,8 @@ import { UpdateUserModule } from './admin_session/update_user/update_user.module
 import { EmployeeModule } from './admin_session/employee/employee.module';
 import { CheckPermissionModule } from './admin_session/check_permission/check_permission.module';
 import { DashboardAdminModule } from './admin_session/dashboard/dashboard.module';
+import { MyPermissionModule } from './admin_session/my_permission/my_permission.module';
+import { BranchEmployeeModule } from './admin_session/branch_employee/branch_employee.module';
 
 // AI SESSION
 import { SearchUserModule } from './ai_session/search_user/search_user.module';
@@ -57,7 +59,8 @@ import { MultiAgentModule } from './customer_session/multi_agent/multi_agent.mod
     ForgotPasswordAdminModule,
     CheckPermissionModule,
     DashboardAdminModule,
-
+    MyPermissionModule,
+    BranchEmployeeModule,
 
     /// 2. USER
     AdminProfileModule,

@@ -34,10 +34,12 @@ model Employees {
   employee_created_at     DateTime        @default(now())
   employee_updated_at     DateTime        @updatedAt
 
-  employee_user_id                 BigInt          @unique
+  employee_branch_id      Int?
+  employee_user_id        BigInt          @unique
   user                    Users           @relation(fields: [employee_user_id], references: [user_id], onDelete: Cascade)
   
   @@index([employee_status], name: "idx_employees_status")
+  @@index([employee_branch_id], name: "idx_employees_branch_id")
 }
 
 model Sessions {
