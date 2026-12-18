@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   Info,
@@ -38,12 +38,18 @@ import {
 
 import axios from "axios";
 import { adminOrderService } from "@/lib/axios/services/admin-services/order_service";
+import { adminBranchService } from "@/lib/axios/services/admin-services/branch_service";
 
 // ======================================================
 // INTERFACES
 // ======================================================
 
 type DecimalValue = string | number | null;
+
+type BranchReference = {
+  branch_id: string;
+  branch_name: string;
+};
 
 interface OrderProcessingStatus {
   order_processing_status_id: number;
@@ -90,6 +96,7 @@ interface Order {
   order_id: number;
   order_code: string;
   order_user_id: number;
+  order_branch_id: number | null;
 
   order_order_processing_status_id: number;
   order_order_payment_status_id: number;
@@ -200,6 +207,14 @@ const PROCESSING_STATUS_OPTIONS = [
 // ======================================================
 // HELPERS
 // ======================================================
+
+// Chuẩn hóa ID từ Branch Service (string) và Order Service (number).
+function normalizeBranchId(value: unknown): string | undefined {
+  if (typeof value !== "string" && typeof value !== "number") return;
+  const id = String(value);
+  if (!/^[1-9]\d*$/.test(id) || Number(id) > 2147483647) return;
+  return id;
+}
 
 // Chuẩn hóa dữ liệu trả về từ API
 
@@ -516,6 +531,11 @@ export default function ManageOrderPage() {
 
   const [statsOrders, setStatsOrders] = useState<Order[]>([]);
 
+  const [branches, setBranches] = useState<BranchReference[]>([]);
+  const [branchesLoading, setBranchesLoading] = useState(true);
+  const [branchError, setBranchError] = useState("");
+  const [branchRefreshKey, setBranchRefreshKey] = useState(0);
+
   // ======================================================
   // SEARCH AND FILTER
   // ======================================================
@@ -528,6 +548,7 @@ export default function ManageOrderPage() {
   const [paymentStatusFilter, setPaymentStatusFilter] =
     useState("ALL");
 
+  const [branchFilter, setBranchFilter] = useState("ALL");
   const [currentPage, setCurrentPage] = useState(1);
 
   // ======================================================
@@ -612,6 +633,98 @@ export default function ManageOrderPage() {
 
 
   // ======================================================
+  // LOAD BRANCH LIST (ALL STATUSES)
+  // ======================================================
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadBranches() {
+      setBranchesLoading(true);
+      setBranchError("");
+
+      try {
+        const branchMap = new Map<string, BranchReference>();
+        let page = 1;
+        let totalPages = 1;
+
+        do {
+          const response = await adminBranchService.getBranchList(
+            undefined, undefined, page, 100,
+          );
+          if (cancelled) return;
+
+          if (
+            response?.success !== true ||
+            !Array.isArray(response.data) ||
+            !Number.isSafeInteger(response.pagination?.totalPages) ||
+            response.pagination.totalPages < 0 ||
+            response.pagination.page !== page
+          ) {
+            throw new Error("Dữ liệu danh sách chi nhánh không hợp lệ.");
+          }
+
+          for (const branch of response.data) {
+            const id = normalizeBranchId(branch?.branch_id);
+            if (!id || typeof branch?.branch_name !== "string") continue;
+            branchMap.set(id, {
+              branch_id: id,
+              branch_name: branch.branch_name.trim() || `Chi nhánh #${id}`,
+            });
+          }
+
+          totalPages = response.pagination.totalPages;
+          page += 1;
+        } while (page <= totalPages);
+
+        if (!cancelled) setBranches(Array.from(branchMap.values()));
+      } catch (err: unknown) {
+        if (!cancelled) {
+          setBranches([]);
+          setBranchError(extractErrorMessage(err, "Không thể tải danh sách chi nhánh."));
+        }
+      } finally {
+        if (!cancelled) setBranchesLoading(false);
+      }
+    }
+
+    void loadBranches();
+    return () => { cancelled = true; };
+  }, [branchRefreshKey]);
+
+  // Giữ cả ID của đơn hàng cũ nếu chi nhánh không còn trong Branch Service.
+  const branchById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const branch of branches) {
+      map.set(branch.branch_id, branch.branch_name);
+    }
+    map.set("10", "Kho tổng");
+    for (const order of [...statsOrders, ...orders]) {
+      const id = normalizeBranchId(order.order_branch_id);
+      if (id && !map.has(id)) map.set(id, `Chi nhánh #${id}`);
+    }
+    if (branchFilter !== "ALL" && !map.has(branchFilter)) {
+      map.set(branchFilter, `Chi nhánh #${branchFilter}`);
+    }
+    return map;
+  }, [branches, statsOrders, orders, branchFilter]);
+
+  const branchOptions = useMemo(
+    () => Array.from(branchById.entries()).sort(([a], [b]) => Number(a) - Number(b)),
+    [branchById],
+  );
+
+  function getBranchName(value: unknown): string {
+    const id = normalizeBranchId(value);
+    return id ? branchById.get(id) ?? `Chi nhánh #${id}` : "Chưa xác định";
+  }
+
+  function getBranchLabel(value: unknown): string {
+    const id = normalizeBranchId(value);
+    return id ? `${getBranchName(id)} (ID: ${id})` : "Chưa xác định";
+  }
+
+  // ======================================================
   // LOAD STATISTICS
   // ======================================================
 
@@ -659,9 +772,10 @@ export default function ManageOrderPage() {
   useEffect(() => {
     let cancelled = false;
 
+    setLoading(true);
+    setError("");
+
     const timer = setTimeout(async () => {
-      setLoading(true);
-      setError("");
 
       try {
         const response = await adminOrderService.getOrderList(
@@ -674,6 +788,8 @@ export default function ManageOrderPage() {
           paymentStatusFilter !== "ALL"
             ? paymentStatusFilter
             : undefined,
+
+          branchFilter !== "ALL" ? Number(branchFilter) : undefined,
         );
 
         const result = normalizeOrderData(response);
@@ -707,6 +823,7 @@ export default function ManageOrderPage() {
     keyword,
     processingStatusFilter,
     paymentStatusFilter,
+    branchFilter,
     refreshKey,
     notify,
   ]);
@@ -771,21 +888,26 @@ export default function ManageOrderPage() {
   // STATISTICS
   // ======================================================
 
-  const totalOrderCount = statsOrders.length;
+  // Thống kê theo chi nhánh đã chọn, không phụ thuộc từ khóa/trạng thái.
+  const scopedStatsOrders = branchFilter === "ALL"
+    ? statsOrders
+    : statsOrders.filter((order) => normalizeBranchId(order.order_branch_id) === branchFilter);
 
-  const pendingOrderCount = statsOrders.filter(
+  const totalOrderCount = scopedStatsOrders.length;
+
+  const pendingOrderCount = scopedStatsOrders.filter(
     (order) =>
       order.order_processing_status?.order_processing_status_code ===
       "PENDING",
   ).length;
 
-  const shippingOrderCount = statsOrders.filter(
+  const shippingOrderCount = scopedStatsOrders.filter(
     (order) =>
       order.order_processing_status?.order_processing_status_code ===
       "SHIPPING",
   ).length;
 
-  const completedOrderCount = statsOrders.filter((order) =>
+  const completedOrderCount = scopedStatsOrders.filter((order) =>
     ["DELIVERED", "COMPLETED"].includes(
       order.order_processing_status?.order_processing_status_code ?? "",
     ),
@@ -799,6 +921,7 @@ export default function ManageOrderPage() {
     setKeyword("");
     setProcessingStatusFilter("ALL");
     setPaymentStatusFilter("ALL");
+    setBranchFilter("ALL");
     setCurrentPage(1);
   }, []);
 
@@ -892,7 +1015,7 @@ export default function ManageOrderPage() {
         setOrders((currentOrders) =>
           currentOrders.map((order) =>
             order.order_id === updatedOrder.order_id
-              ? updatedOrder
+              ? { ...updatedOrder, order_branch_id: updatedOrder.order_branch_id === undefined ? order.order_branch_id : updatedOrder.order_branch_id }
               : order,
           ),
         );
@@ -900,14 +1023,14 @@ export default function ManageOrderPage() {
         setStatsOrders((currentOrders) =>
           currentOrders.map((order) =>
             order.order_id === updatedOrder.order_id
-              ? updatedOrder
+              ? { ...updatedOrder, order_branch_id: updatedOrder.order_branch_id === undefined ? order.order_branch_id : updatedOrder.order_branch_id }
               : order,
           ),
         );
 
         setSelectedOrder((currentOrder) =>
           currentOrder?.order_id === updatedOrder.order_id
-            ? updatedOrder
+            ? { ...updatedOrder, order_branch_id: updatedOrder.order_branch_id === undefined ? currentOrder.order_branch_id : updatedOrder.order_branch_id }
             : currentOrder,
         );
       }
@@ -1114,7 +1237,7 @@ export default function ManageOrderPage() {
         setOrders((currentOrders) =>
           currentOrders.map((order) =>
             order.order_id === updatedOrder.order_id
-              ? updatedOrder
+              ? { ...updatedOrder, order_branch_id: updatedOrder.order_branch_id === undefined ? order.order_branch_id : updatedOrder.order_branch_id }
               : order,
           ),
         );
@@ -1122,14 +1245,14 @@ export default function ManageOrderPage() {
         setStatsOrders((currentOrders) =>
           currentOrders.map((order) =>
             order.order_id === updatedOrder.order_id
-              ? updatedOrder
+              ? { ...updatedOrder, order_branch_id: updatedOrder.order_branch_id === undefined ? order.order_branch_id : updatedOrder.order_branch_id }
               : order,
           ),
         );
 
         setSelectedOrder((currentOrder) =>
           currentOrder?.order_id === updatedOrder.order_id
-            ? updatedOrder
+            ? { ...updatedOrder, order_branch_id: updatedOrder.order_branch_id === undefined ? currentOrder.order_branch_id : updatedOrder.order_branch_id }
             : currentOrder,
         );
       }
@@ -1204,8 +1327,7 @@ export default function ManageOrderPage() {
             </h1>
 
             <p className="mt-1 text-sm text-slate-500">
-              Theo dõi thông tin đơn hàng, sản phẩm, thanh toán và quá
-              trình giao nhận.
+              Theo dõi đơn hàng toàn chuỗi, chi nhánh xử lý, thanh toán và quá trình giao nhận.
             </p>
           </div>
 
@@ -1214,6 +1336,7 @@ export default function ManageOrderPage() {
             onClick={() => {
               resetFilters();
               retryLoad();
+              setBranchRefreshKey((key) => key + 1);
               notify("info", "Đã đặt lại bộ lọc.");
             }}
             className="group inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 shadow-sm transition-all hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 active:scale-[0.98]"
@@ -1228,12 +1351,17 @@ export default function ManageOrderPage() {
         {/* STATISTICS */}
         {/* ================================================== */}
 
+        <div className="flex items-center gap-2 text-sm font-medium text-slate-600">
+          <Store size={17} className="shrink-0 text-blue-600" />
+          <span>Phạm vi thống kê: {branchFilter === "ALL" ? "Toàn chuỗi" : getBranchLabel(branchFilter)}</span>
+        </div>
+
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
 
           <StatCard
             title="Tổng đơn hàng"
             value={totalOrderCount}
-            description="Tổng số đơn hàng trong hệ thống"
+            description={branchFilter === "ALL" ? "Tổng số đơn hàng toàn chuỗi" : getBranchLabel(branchFilter)}
             icon={<ShoppingBag size={23} />}
             color="blue"
             loading={statsLoading}
@@ -1323,7 +1451,7 @@ export default function ManageOrderPage() {
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_minmax(0,1fr)]">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,1.5fr)_repeat(3,minmax(0,1fr))]">
 
                 {/* SEARCH */}
 
@@ -1345,6 +1473,25 @@ export default function ManageOrderPage() {
                   />
                   {keyword && <button type="button" aria-label="Xóa từ khóa" onClick={() => setKeyword("")} className="absolute right-2 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-slate-400 transition hover:bg-slate-200 hover:text-slate-700"><X size={16} /></button>}
                 </div>
+
+                {/* BRANCH FILTER */}
+
+                <select
+                  aria-label="Lọc theo chi nhánh"
+                  value={branchFilter}
+                  onChange={(event) => {
+                    setBranchFilter(event.target.value);
+                    setCurrentPage(1);
+                  }}
+                  className={INPUT_CLASS}
+                >
+                  <option value="ALL">Tất cả chi nhánh</option>
+                  {branchOptions.map(([id, name]) => (
+                    <option key={id} value={id}>
+                      {name} 
+                    </option>
+                  ))}
+                </select>
 
                 {/* PROCESSING STATUS */}
 
@@ -1402,6 +1549,25 @@ export default function ManageOrderPage() {
                 </select>
 
               </div>
+
+              {branchesLoading ? (
+                <p role="status" className="flex items-center gap-2 text-xs text-slate-500">
+                  <LoaderCircle size={14} className="animate-spin" />
+                  Đang tải danh sách chi nhánh...
+                </p>
+              ) : branchError ? (
+                <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-amber-700">
+                  <AlertCircle size={15} />
+                  <span>{branchError} Vẫn có thể xem và lọc theo ID từ đơn hàng đã tải.</span>
+                  <button
+                    type="button"
+                    onClick={() => setBranchRefreshKey((key) => key + 1)}
+                    className="font-semibold underline hover:text-amber-900"
+                  >
+                    Thử lại
+                  </button>
+                </div>
+              ) : null}
             </div>
           </div>
 
@@ -1411,19 +1577,21 @@ export default function ManageOrderPage() {
 
           <div className="max-h-[65vh] overflow-auto overscroll-contain [scrollbar-color:#cbd5e1_transparent]">
 
-            <table className="w-full min-w-[1180px] table-fixed border-separate border-spacing-0 text-left">
+            <table className="w-full min-w-[1380px] table-fixed border-separate border-spacing-0 text-left">
               <colgroup>
-                <col className="w-[22%]" />
-                <col className="w-[17%]" />
-                <col className="w-[17%]" />
+                <col className="w-[18%]" />
                 <col className="w-[15%]" />
                 <col className="w-[15%]" />
-                <col className="w-[14%]" />
+                <col className="w-[13%]" />
+                <col className="w-[13%]" />
+                <col className="w-[13%]" />
+                <col className="w-[13%]" />
               </colgroup>
 
               <thead className="sticky top-0 z-10 bg-blue-50">
                 <tr>
                   <TableHeading icon={<Hash size={16} />}>Mã đơn hàng</TableHeading>
+                  <TableHeading icon={<Store size={16} />}>Chi nhánh</TableHeading>
                   <TableHeading icon={<UserRound size={16} />}>Người nhận</TableHeading>
                   <TableHeading icon={<WalletCards size={16} />}>Tổng thanh toán</TableHeading>
                   <TableHeading icon={<ClipboardList size={16} />}>Trạng thái đơn</TableHeading>
@@ -1436,7 +1604,7 @@ export default function ManageOrderPage() {
 
                 {loading ? (
                   <tr>
-                    <td colSpan={6} className="px-5 py-16 text-center">
+                    <td colSpan={7} className="px-5 py-16 text-center">
 
                       <LoaderCircle
                         className="mx-auto animate-spin text-blue-600"
@@ -1451,7 +1619,7 @@ export default function ManageOrderPage() {
                   </tr>
                 ) : error ? (
                   <tr>
-                    <td colSpan={6} className="px-5 py-16 text-center">
+                    <td colSpan={7} className="px-5 py-16 text-center">
 
                       <AlertCircle
                         size={26}
@@ -1474,7 +1642,7 @@ export default function ManageOrderPage() {
                   </tr>
                 ) : paginatedOrders.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-5 py-16 text-center">
+                    <td colSpan={7} className="px-5 py-16 text-center">
 
                       <Search
                         size={26}
@@ -1524,6 +1692,24 @@ export default function ManageOrderPage() {
                             {formatDateTime(order.order_created_at)}
                           </p>
 
+                        </td>
+
+                        {/* BRANCH */}
+
+                        <td className="px-4 py-4 align-middle">
+                          <div className="flex items-start gap-2">
+                            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-blue-50 text-blue-600">
+                              <Store size={16} />
+                            </span>
+                            <div className="min-w-0">
+                              <p className="break-words text-sm font-semibold text-slate-800">
+                                {getBranchName(order.order_branch_id)}
+                              </p>
+                              <p className="mt-1 text-xs text-slate-500">
+                                ID: {normalizeBranchId(order.order_branch_id) ?? "—"}
+                              </p>
+                            </div>
+                          </div>
                         </td>
 
                         {/* RECIPIENT */}
@@ -1918,6 +2104,18 @@ export default function ManageOrderPage() {
                     icon={<Hash size={18} />}
                     label="Order ID"
                     value={String(selectedOrder.order_id)}
+                  />
+
+                  <DetailRow
+                    icon={<Store size={18} />}
+                    label="Chi nhánh xử lý"
+                    value={getBranchName(selectedOrder.order_branch_id)}
+                  />
+
+                  <DetailRow
+                    icon={<Hash size={18} />}
+                    label="Mã chi nhánh (Branch ID)"
+                    value={normalizeBranchId(selectedOrder.order_branch_id) ?? "—"}
                   />
 
                   <DetailRow
@@ -2389,6 +2587,13 @@ export default function ManageOrderPage() {
                     </div>
 
                     <div>
+                      <p className="text-xs text-slate-400">Chi nhánh xử lý</p>
+                      <p className="mt-1 break-words text-sm font-semibold text-slate-800">
+                        {getBranchLabel(updatingOrder.order_branch_id)}
+                      </p>
+                    </div>
+
+                    <div>
 
                       <p className="text-xs text-slate-400">
                         Người nhận
@@ -2678,6 +2883,13 @@ export default function ManageOrderPage() {
                       <p className="text-xs text-slate-400">Customer ID</p>
                       <p className="mt-1 text-sm font-semibold text-slate-800">
                         {editingOrder.order_user_id}
+                      </p>
+                    </div>
+
+                    <div className="sm:col-span-3">
+                      <p className="text-xs text-slate-400">Chi nhánh xử lý</p>
+                      <p className="mt-1 break-words text-sm font-semibold text-slate-800">
+                        {getBranchLabel(editingOrder.order_branch_id)}
                       </p>
                     </div>
                   </div>

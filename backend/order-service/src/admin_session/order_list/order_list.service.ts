@@ -50,6 +50,7 @@ export class OrderListService {
     search?: string,
     processingStatus?: string,
     paymentStatus?: string,
+    branchId?: number,
   ) {
     // =========================================
     // 1. CHECK PERMISSION THROUGH USER-SERVICE
@@ -100,6 +101,14 @@ export class OrderListService {
       );
     }
 
+    // Kiểm tra mã chi nhánh trước khi truy vấn database.
+    if (
+      branchId !== undefined &&
+      (!Number.isInteger(branchId) || branchId < 1 || branchId > 2147483647)
+    ) {
+      throw new BadRequestException('Mã chi nhánh không hợp lệ.');
+    }
+
     // =========================================
     // 2. GET ORDER LIST
     // =========================================
@@ -108,6 +117,11 @@ export class OrderListService {
       const keyword = search?.trim();
 
       const where: Prisma.OrderWhereInput = {
+        // Lọc theo chi nhánh nếu được truyền vào
+        ...(branchId !== undefined && {
+          order_branch_id: branchId,
+        }),
+
         // Tìm kiếm đơn hàng
         ...(keyword && {
           OR: [
