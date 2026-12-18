@@ -109,4 +109,13 @@ export const customerProductService = {
 
     return response.data;
   },
+
+  // 8. (GET) CATEGORY LIST
+  async getCategoryList() {
+    const response = await customerAxios.get(
+      `${CUSTOMER_URLS.product}/category-list`,
+    );
+
+    return response.data;
+  },
 };
