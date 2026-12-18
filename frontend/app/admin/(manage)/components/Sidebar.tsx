@@ -50,9 +50,20 @@ const ROLE_MENU_PATHS = {
   MANAGER: [
     "/admin/employee-information",
     "/admin/manage-branch-employee",
+    "/admin/manage-customer",
+    "/admin/manage-inventory",
+    "/admin/manage-order",
+    "/admin/manage-payment",
+    "/admin/manage-warranty",
+    
   ],
   EMPLOYEE: [
     "/admin/employee-information",
+    "/admin/manage-customer",
+    "/admin/manage-inventory",
+    "/admin/manage-order",
+    "/admin/manage-payment",
+    "/admin/manage-warranty",
   ],
 };
 

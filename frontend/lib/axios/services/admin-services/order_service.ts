@@ -1,4 +1,3 @@
-
 import { adminAxios } from "../../admin-axios";
 
 // CALL DIRECT API
@@ -8,13 +7,14 @@ import { adminAxios } from "../../admin-axios";
 const ORDER_SERVICE_URL = "http://localhost/api/v1/admin-session/order-service";
 
 export const adminOrderService = {
-  // ======================================== ORDER MODULE =================================================//
+  // ======================================== ORDER MODULE ======================================== //
 
   // 1. (GET) ORDER-LIST
   async getOrderList(
     search?: string,
     processingStatus?: string,
     paymentStatus?: string,
+    branchId?: number,
   ) {
     const response = await adminAxios.get(
       `${ORDER_SERVICE_URL}/order-list`,
@@ -23,6 +23,7 @@ export const adminOrderService = {
           ...(search?.trim() && { search: search.trim() }),
           ...(processingStatus && { processingStatus }),
           ...(paymentStatus && { paymentStatus }),
+          ...(branchId !== undefined && { branchId }),
         },
       },
     );
@@ -45,7 +46,7 @@ export const adminOrderService = {
     return response.data;
   },
 
-  // 3. (PATCH) ORDER-LIST
+  // 3. (PATCH) UPDATE ORDER
   async updateOrder(
     orderId: number,
     payload: {

@@ -1,4 +1,3 @@
-
 import {
   Controller,
   Get,
@@ -21,8 +20,11 @@ import {
   IsInt,
   IsNumber,
   Min,
+  Max,
   ValidateIf,
 } from 'class-validator';
+
+import { Type } from 'class-transformer';
 
 import { OrderListService } from './order_list.service';
 import { JwtAuthGuard } from '../../auth/jwt-auth.guard';
@@ -64,6 +66,14 @@ class GetOrderList {
     message: 'Trạng thái thanh toán không hợp lệ.',
   })
   paymentStatus?: string;
+
+  // Lọc đơn hàng theo chi nhánh
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt({ message: 'Mã chi nhánh phải là số nguyên.' })
+  @Min(1, { message: 'Mã chi nhánh phải lớn hơn 0.' })
+  @Max(2147483647, { message: 'Mã chi nhánh không hợp lệ.' })
+  branchId?: number;
 }
 
 // ======================================================
@@ -242,6 +252,7 @@ export class OrderListController {
       query.search,
       query.processingStatus,
       query.paymentStatus,
+      query.branchId === undefined ? undefined : Number(query.branchId),
     );
   }
 
