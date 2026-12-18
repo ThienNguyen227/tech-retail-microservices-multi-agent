@@ -30,9 +30,30 @@ import {
   ChevronDown,
   MapPin,
   IdCard,
+  Store,
 } from "lucide-react";
 
 import { adminUserService } from "@/lib/axios/services/admin-services/user_service";
+import { adminBranchService, type BranchStatus } from "@/lib/axios/services/admin-services/branch_service";
+
+type Branch = {
+  branch_id: string;
+  branch_name: string;
+  branch_code: string;
+  branch_status: BranchStatus;
+};
+
+// User Service lưu employee_branch_id bằng Int, Branch Service trả ID dạng string.
+function isAssignableBranchId(id: string): boolean {
+  const value = Number(id);
+  return /^[1-9]\d*$/.test(id) && Number.isInteger(value) && value <= 2147483647;
+}
+
+function branchStatusLabel(status: BranchStatus) {
+  if (status === "ACTIVE") return "Hoạt động";
+  if (status === "CLOSED") return "Đã đóng cửa";
+  return "Không hoạt động";
+}
 
 type Employee = {
   employee_id: string;
@@ -42,6 +63,7 @@ type Employee = {
   employee_date_of_birth: string;
   employee_address: string;
   employee_status: string;
+  employee_branch_id: number | null;
   employee_created_at: string;
   employee_updated_at: string;
   user: {
@@ -61,6 +83,7 @@ type EmployeeForm = {
   employee_date_of_birth: string;
   employee_address: string;
   employee_status: string;
+  employee_branch_id: number | null;
   roles: string[];
 };
 
@@ -81,6 +104,7 @@ const INITIAL_FORM: EmployeeForm = {
   employee_date_of_birth: "",
   employee_address: "",
   employee_status: "ACTIVE",
+  employee_branch_id: null,
   roles: [],
 };
 
@@ -209,6 +233,12 @@ export default function ManageEmployeePage() {
   const [roleFilter, setRoleFilter] = useState("");
   const [genderFilter, setGenderFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [branchFilter, setBranchFilter] = useState("");
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [branchesLoading, setBranchesLoading] = useState(true);
+  const [branchError, setBranchError] = useState("");
+  const employeeRequestId = useRef(0);
+  const branchRequestId = useRef(0);
 
   const [currentPage, setCurrentPage] = useState(1);
   const [loading, setLoading] = useState(true);
@@ -228,8 +258,58 @@ export default function ManageEmployeePage() {
   const [editForm, setEditForm] = useState<EmployeeForm>(INITIAL_FORM);
   const [saving, setSaving] = useState(false);
 
+  // Tải tất cả chi nhánh (kể cả chi nhánh đã đóng để hiển thị nhân viên cũ).
+  const loadBranches = useCallback(async () => {
+    const requestId = ++branchRequestId.current;
+    setBranchesLoading(true);
+    setBranchError("");
+    try {
+      const branchMap = new Map<string, Branch>();
+      let page = 1;
+      let totalPages = 1;
+      do {
+        const result = await adminBranchService.getBranchList(undefined, undefined, page, 100);
+        if (requestId !== branchRequestId.current) return;
+        if (
+          result?.success !== true ||
+          !Array.isArray(result.data) ||
+          !Number.isInteger(result.pagination?.totalPages) ||
+          result.pagination.totalPages < 0 ||
+          result.pagination.page !== page
+        ) {
+          throw new Error("Dữ liệu danh sách chi nhánh không hợp lệ.");
+        }
+        for (const branch of result.data as Branch[]) {
+          if (typeof branch.branch_id !== "string" || typeof branch.branch_name !== "string") {
+            throw new Error("Thông tin chi nhánh không hợp lệ.");
+          }
+          branchMap.set(branch.branch_id, branch);
+        }
+        totalPages = result.pagination.totalPages;
+        page += 1;
+      } while (page <= totalPages);
+      setBranches(Array.from(branchMap.values()));
+    } catch (err: unknown) {
+      if (requestId !== branchRequestId.current) return;
+      setBranchError(getErrorMessage(err, "Không thể tải danh sách chi nhánh."));
+    } finally {
+      if (requestId === branchRequestId.current) setBranchesLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBranches();
+    return () => { branchRequestId.current += 1; };
+  }, [loadBranches]);
+
+  const branchById = useMemo(
+    () => new Map(branches.map((branch) => [branch.branch_id, branch])),
+    [branches],
+  );
+
   // Tải danh sách nhân viên theo bộ lọc.
   const loadEmployees = useCallback(async (showSuccess = false) => {
+    const requestId = ++employeeRequestId.current;
     try {
       setLoading(true);
       setError("");
@@ -239,25 +319,33 @@ export default function ManageEmployeePage() {
         role: roleFilter || undefined,
         gender: genderFilter || undefined,
         status: statusFilter || undefined,
+        branchId: branchFilter && branchFilter !== "unassigned" ? Number(branchFilter) : undefined,
       });
 
-      if (!Array.isArray(result)) {
-        throw new Error("Dữ liệu danh sách nhân viên không hợp lệ.");
+      if (requestId !== employeeRequestId.current) return;
+
+      if (!Array.isArray(result) || result.some((employee) =>
+        !employee || (employee.employee_branch_id !== null &&
+          (typeof employee.employee_branch_id !== "number" || !isAssignableBranchId(String(employee.employee_branch_id))))
+      )) {
+        throw new Error("Dữ liệu danh sách nhân viên không hợp lệ. Hãy kiểm tra API đã trả về employee_branch_id.");
       }
 
       setEmployees(result as Employee[]);
       if (showSuccess) notify("success", "Đã làm mới danh sách nhân viên.");
     } catch (err: unknown) {
+      if (requestId !== employeeRequestId.current) return;
       const message = getErrorMessage(err, "Không thể tải danh sách nhân viên.");
       setError(message);
       notify("error", message);
     } finally {
-      setLoading(false);
+      if (requestId === employeeRequestId.current) setLoading(false);
     }
-  }, [search, roleFilter, genderFilter, statusFilter, notify]);
+  }, [search, roleFilter, genderFilter, statusFilter, branchFilter, notify]);
 
   useEffect(() => {
     void loadEmployees();
+    return () => { employeeRequestId.current += 1; };
   }, [loadEmployees]);
 
   // Debounce tìm kiếm 300ms.
@@ -272,51 +360,22 @@ export default function ManageEmployeePage() {
   // Đưa về trang đầu khi thay đổi bộ lọc.
   useEffect(() => {
     setCurrentPage(1);
-  }, [search, roleFilter, genderFilter, statusFilter]);
+  }, [search, roleFilter, genderFilter, statusFilter, branchFilter]);
 
-  // Lọc bổ sung trên dữ liệu đã tải.
+  // Backend đã lọc search/role/gender/status/branchId.
+  // Riêng "Chưa phân công" được lọc tại giao diện vì API chưa có bộ lọc null.
   const filteredEmployees = useMemo(() => {
-    return employees.filter((employee) => {
-      const keyword = [
-        employee.employee_code,
-        employee.employee_full_name,
-        employee.user?.user_name,
-        employee.user?.user_email,
-        employee.user?.user_phone,
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
+    if (branchFilter === "unassigned") {
+      return employees.filter((employee) => employee.employee_branch_id === null);
+    }
+    return employees;
+  }, [employees, branchFilter]);
 
-      const matchesSearch = !search || keyword.includes(search);
-
-      const matchesRole =
-        !roleFilter || employee.user?.roles?.includes(roleFilter);
-
-      const matchesGender =
-        !genderFilter ||
-        employee.employee_gender?.toUpperCase() === genderFilter;
-
-      const matchesStatus =
-        !statusFilter ||
-        employee.employee_status?.toUpperCase() === statusFilter;
-
-      return (
-        matchesSearch &&
-        matchesRole &&
-        matchesGender &&
-        matchesStatus
-      );
-    });
-  }, [employees, search, roleFilter, genderFilter, statusFilter]);
-
-  const totalEmployees = employees.length;
-
-  const activeEmployees = employees.filter(
+  const totalEmployees = filteredEmployees.length;
+  const activeEmployees = filteredEmployees.filter(
     (employee) => employee.employee_status?.toUpperCase() === "ACTIVE",
   ).length;
-
-  const inactiveEmployees = employees.filter(
+  const inactiveEmployees = filteredEmployees.filter(
     (employee) => employee.employee_status?.toUpperCase() === "INACTIVE",
   ).length;
 
@@ -338,6 +397,7 @@ export default function ManageEmployeePage() {
     setRoleFilter("");
     setGenderFilter("");
     setStatusFilter("");
+    setBranchFilter("");
     setCurrentPage(1);
     notify("info", "Đã xóa bộ lọc.");
   };
@@ -354,6 +414,7 @@ export default function ManageEmployeePage() {
         : "",
       employee_address: employee.employee_address ?? "",
       employee_status: employee.employee_status ?? "ACTIVE",
+      employee_branch_id: employee.employee_branch_id ?? null,
       roles: employee.user?.roles ?? [],
     });
   };
@@ -404,6 +465,25 @@ export default function ManageEmployeePage() {
     if (editForm.roles.length === 0) {
       notify("error", "Vui lòng chọn ít nhất một vai trò.");
       return;
+    }
+
+    const requiresBranch = editForm.roles.some((role) => role === "EMPLOYEE" || role === "MANAGER");
+    if (requiresBranch && editForm.employee_branch_id === null) {
+      notify("error", "Vui lòng phân công chi nhánh cho nhân viên.");
+      return;
+    }
+
+    const branchChanged = editForm.employee_branch_id !== selectedEmployee.employee_branch_id;
+    if (branchChanged && (branchesLoading || branchError)) {
+      notify("error", "Vui lòng tải lại danh sách chi nhánh trước khi thay đổi chi nhánh.");
+      return;
+    }
+    if (branchChanged && editForm.employee_branch_id !== null) {
+      const id = String(editForm.employee_branch_id);
+      if (!isAssignableBranchId(id) || branchById.get(id)?.branch_status !== "ACTIVE") {
+        notify("error", "Vui lòng chọn chi nhánh đang hoạt động và có ID hợp lệ.");
+        return;
+      }
     }
 
     const invalid = event.currentTarget.querySelector<HTMLInputElement | HTMLSelectElement>("input:invalid, select:invalid");
@@ -465,14 +545,14 @@ export default function ManageEmployeePage() {
               Quản lý nhân viên
             </h1>
             <p className="mt-1 text-sm text-slate-500">
-              Theo dõi và tra cứu thông tin nhân viên trong hệ thống.
+              Theo dõi, tra cứu và phân công nhân viên theo chi nhánh trong hệ thống.
             </p>
           </div>
 
           <button
             type="button"
-            onClick={() => void loadEmployees(true)}
-            disabled={loading}
+            onClick={() => { void loadEmployees(true); void loadBranches(); }}
+            disabled={loading || branchesLoading}
             className="group inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 shadow-sm transition-all hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60"
           >
             <RefreshCw
@@ -520,9 +600,9 @@ export default function ManageEmployeePage() {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-[minmax(0,1.7fr)_repeat(3,minmax(0,1fr))_auto]">
+          <div className="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-5 2xl:grid-cols-[minmax(0,1.7fr)_repeat(4,minmax(0,1fr))_auto]">
             {/* Search */}
-            <div className="group relative sm:col-span-2 lg:col-span-4 2xl:col-span-1">
+            <div className="group relative sm:col-span-2 lg:col-span-5 2xl:col-span-1">
               <Search
                 size={18}
                 className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 transition-colors group-focus-within:text-blue-600"
@@ -567,6 +647,25 @@ export default function ManageEmployeePage() {
             </select>
             </InputShell>
 
+            {/* Branch filter */}
+            <InputShell icon={<Store size={17} />} select>
+              <select
+                aria-label="Lọc theo chi nhánh"
+                value={branchFilter}
+                onChange={(event) => setBranchFilter(event.target.value)}
+                disabled={branchesLoading || Boolean(branchError)}
+                className={`${INPUT_CLASS} appearance-none pl-11 pr-10`}
+              >
+                <option value="">Tất cả chi nhánh</option>
+                <option value="unassigned">Chưa phân công</option>
+                {branches.filter((branch) => isAssignableBranchId(branch.branch_id)).map((branch) => (
+                  <option key={branch.branch_id} value={branch.branch_id}>
+                    {branch.branch_name}{branch.branch_status !== "ACTIVE" ? ` (${branchStatusLabel(branch.branch_status)})` : ""}
+                  </option>
+                ))}
+              </select>
+            </InputShell>
+
             {/* Status filter */}
             <InputShell icon={<Power size={17} />} select>
               <select
@@ -600,6 +699,16 @@ export default function ManageEmployeePage() {
             nhân viên
           </div>
         </div>
+
+        {branchError && (
+          <div role="alert" className="flex flex-col gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-2">
+              <AlertCircle size={18} className="mt-0.5 shrink-0" />
+              <span>{branchError} Bạn vẫn có thể xem nhân viên, nhưng chưa thể thay đổi chi nhánh.</span>
+            </div>
+            <button type="button" onClick={() => void loadBranches()} disabled={branchesLoading} className="shrink-0 font-semibold hover:underline disabled:opacity-50">Thử lại</button>
+          </div>
+        )}
 
         {/* Loading / Error */}
         {error && (
@@ -651,18 +760,20 @@ export default function ManageEmployeePage() {
           ) : (
             <>
               <div className="overflow-x-auto overscroll-x-contain [scrollbar-color:#cbd5e1_transparent]">
-                <table className="w-full min-w-[1320px] table-fixed border-separate border-spacing-0 text-left">
+                <table className="w-full min-w-[1500px] table-fixed border-separate border-spacing-0 text-left">
                   <colgroup>
-                    <col className="w-[19%]" /><col className="w-[21%]" />
-                    <col className="w-[12%]" /><col className="w-[9%]" />
-                    <col className="w-[10%]" /><col className="w-[12%]" />
-                    <col className="w-[10%]" /><col className="w-[7%]" />
+                    <col className="w-[17%]" /><col className="w-[19%]" />
+                    <col className="w-[10%]" /><col className="w-[13%]" />
+                    <col className="w-[8%]" /><col className="w-[8%]" />
+                    <col className="w-[10%]" /><col className="w-[9%]" />
+                    <col className="w-[6%]" />
                   </colgroup>
                   <thead className="bg-blue-50 text-slate-700">
                     <tr>
                       <TableHeading icon={<UserRound size={16} />}>Nhân viên</TableHeading>
                       <TableHeading icon={<ContactRound size={16} />}>Thông tin tài khoản</TableHeading>
                       <TableHeading icon={<ShieldCheck size={16} />}>Vai trò</TableHeading>
+                      <TableHeading icon={<Store size={16} />}>Chi nhánh</TableHeading>
                       <TableHeading icon={<Users size={16} />}>Giới tính</TableHeading>
                       <TableHeading icon={<CalendarDays size={16} />}>Ngày sinh</TableHeading>
                       <TableHeading icon={<Power size={16} />}>Trạng thái</TableHeading>
@@ -729,6 +840,23 @@ export default function ManageEmployeePage() {
                               </span>
                             )}
                           </div>
+                        </td>
+
+                        {/* Branch */}
+                        <td className="px-3 py-4 align-middle">
+                          {employee.employee_branch_id === null ? (
+                            <span className="text-sm text-slate-500">Chưa phân công</span>
+                          ) : (
+                            <>
+                              <p className="break-words text-sm font-semibold text-slate-800">
+                                {branchById.get(String(employee.employee_branch_id))?.branch_name ??
+                                  (branchesLoading ? "Đang tải..." : `Chi nhánh #${employee.employee_branch_id}`)}
+                              </p>
+                              {branchById.get(String(employee.employee_branch_id))?.branch_code && (
+                                <p className="mt-1 text-xs text-slate-500">{branchById.get(String(employee.employee_branch_id))?.branch_code}</p>
+                              )}
+                            </>
+                          )}
                         </td>
 
                         {/* Gender */}
@@ -850,7 +978,7 @@ export default function ManageEmployeePage() {
                   Chỉnh sửa thông tin nhân viên
                 </h2>
                 <p className="mt-1 text-sm text-slate-500">
-                  Cập nhật thông tin và vai trò nhân viên.
+                  Cập nhật thông tin, vai trò và chi nhánh nhân viên.
                 </p>
               </div>
 
@@ -994,6 +1122,44 @@ export default function ManageEmployeePage() {
                       <option value="BLOCKED">Đã khóa</option>
                     </select>
                     </InputShell>
+                  </div>
+
+                  {/* Branch */}
+                  <div className="group min-w-0">
+                    <label htmlFor="edit_employee_branch_id" className={LABEL_CLASS}>
+                      Chi nhánh làm việc {editForm.roles.some((role) => role === "EMPLOYEE" || role === "MANAGER") && <span className="text-rose-500">*</span>}
+                    </label>
+                    <InputShell icon={<Store size={17} />} select>
+                      <select
+                        id="edit_employee_branch_id"
+                        data-label="chi nhánh"
+                        value={editForm.employee_branch_id === null ? "" : String(editForm.employee_branch_id)}
+                        onChange={(event) => setEditForm((previous) => ({
+                          ...previous,
+                          employee_branch_id: event.target.value === "" ? null : Number(event.target.value),
+                        }))}
+                        disabled={branchesLoading || Boolean(branchError)}
+                        className={`${INPUT_CLASS} pl-11 appearance-none pr-10`}
+                      >
+                        <option value="">{branchesLoading ? "Đang tải chi nhánh..." : "Chưa phân công"}</option>
+                        {selectedEmployee.employee_branch_id !== null && !branchById.has(String(selectedEmployee.employee_branch_id)) && (
+                          <option value={String(selectedEmployee.employee_branch_id)} disabled>
+                            Chi nhánh hiện tại #{selectedEmployee.employee_branch_id}
+                          </option>
+                        )}
+                        {branches.filter((branch) => isAssignableBranchId(branch.branch_id)).map((branch) => (
+                          <option
+                            key={branch.branch_id}
+                            value={branch.branch_id}
+                            disabled={branch.branch_status !== "ACTIVE" && branch.branch_id !== String(selectedEmployee.employee_branch_id)}
+                          >
+                            {branch.branch_name}{branch.branch_status !== "ACTIVE" ? ` (${branchStatusLabel(branch.branch_status)})` : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </InputShell>
+                    <p className="mt-2 text-xs text-slate-500">Chỉ có thể phân công mới vào chi nhánh đang hoạt động.</p>
+                    {branchError && <button type="button" onClick={() => void loadBranches()} className="mt-1 text-xs font-semibold text-blue-600 hover:underline">Tải lại chi nhánh</button>}
                   </div>
 
                   {/* Address */}

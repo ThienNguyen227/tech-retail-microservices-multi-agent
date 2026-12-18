@@ -7,7 +7,10 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
+
+import axios from 'axios';
 
 import { PrismaService } from '../../prisma/prisma.service';
 import { GetEmployeeListDto } from '../dto/get_employee_list/get_employee_list.dto';
@@ -17,6 +20,83 @@ import { UpdateEmployeeInformationDto } from "../dto/employee/update_employee_in
 @Injectable()
 export class EmployeeService {
   constructor(private readonly prisma: PrismaService) {}
+
+  private readonly BRANCH_SERVICE_URL = (
+    process.env.BRANCH_SERVICE_URL || 'http://localhost:3005'
+  ).replace(/\/+$/, '');
+
+  // Kiểm tra chi nhánh qua API hiện có của Branch Service.
+  private async validateBranch(
+    branchId: number,
+    authorization: string,
+  ): Promise<void> {
+    if (
+      !Number.isInteger(branchId) ||
+      branchId < 1 ||
+      branchId > 2147483647
+    ) {
+      throw new BadRequestException('ID chi nhánh không hợp lệ.');
+    }
+
+    if (!/^Bearer\s+\S+$/i.test(authorization ?? '')) {
+      throw new UnauthorizedException('Access token không hợp lệ.');
+    }
+
+    try {
+      const response = await axios.get<{
+        success: boolean;
+        data: {
+          branch_id: string;
+          branch_status: string;
+        };
+      }>(
+        `${this.BRANCH_SERVICE_URL}/api/v1/admin-session/branch-service/branch-detail/${branchId}`,
+        {
+          headers: { Authorization: authorization },
+          timeout: 5000,
+        },
+      );
+
+      const branch = response.data?.data;
+
+      if (
+        response.data?.success !== true ||
+        !branch ||
+        branch.branch_id !== String(branchId)
+      ) {
+        throw new ServiceUnavailableException(
+          'Dữ liệu trả về từ Branch Service không hợp lệ.',
+        );
+      }
+
+      if (branch.branch_status !== 'ACTIVE') {
+        throw new BadRequestException(
+          'Chỉ được phân công nhân viên vào chi nhánh đang hoạt động.',
+        );
+      }
+    } catch (error) {
+      if (error instanceof HttpException) {
+        throw error;
+      }
+
+      if (axios.isAxiosError(error)) {
+        switch (error.response?.status) {
+          case 401:
+            throw new UnauthorizedException('Phiên đăng nhập không hợp lệ.');
+          case 403:
+            throw new ForbiddenException(
+              'Bạn không có quyền đọc thông tin chi nhánh.',
+            );
+          case 404:
+            throw new NotFoundException('Chi nhánh không tồn tại.');
+        }
+      }
+
+      throw new ServiceUnavailableException(
+        'Không thể kết nối đến Branch Service.',
+      );
+    }
+  }
 
   // 1. (GET) EMPLOYEE-LIST FOR ROLE: ADMIN
   async getEmployeeList(userId: string, filters: GetEmployeeListDto) {
@@ -43,7 +123,7 @@ export class EmployeeService {
     }
 
     try {
-      const { search, role, gender, status } = filters;
+      const { search, role, gender, status, branchId } = filters;
       const keyword = search?.trim();
 
       const employees = await this.prisma.employees.findMany({
@@ -51,6 +131,10 @@ export class EmployeeService {
           ...(status ? { employee_status: status } : {}),
 
           ...(gender ? { employee_gender: gender } : {}),
+
+          ...(branchId !== undefined
+            ? { employee_branch_id: branchId }
+            : {}),
 
           ...(role
             ? {
@@ -111,6 +195,7 @@ export class EmployeeService {
 
         select: {
           employee_id: true,
+          employee_branch_id: true,
           employee_code: true,
           employee_full_name: true,
           employee_gender: true,
@@ -147,6 +232,7 @@ export class EmployeeService {
 
       return employees.map((employee) => ({
         employee_id: employee.employee_id.toString(),
+        employee_branch_id: employee.employee_branch_id,
         employee_code: employee.employee_code,
         employee_full_name: employee.employee_full_name,
         employee_gender: employee.employee_gender,
@@ -179,7 +265,12 @@ export class EmployeeService {
   }
 
   // 2. (PATCH) EMPLOYEE-LIST FOR ROLE: ADMIN
-  async updateEmployeeList(userId: string, employeeId: string, dto: UpdateEmployeeListDto) {
+  async updateEmployeeList(
+    userId: string,
+    employeeId: string,
+    dto: UpdateEmployeeListDto,
+    authorization: string,
+  ) {
     try {
       // 1. Validate employeeId
       if (!/^\d+$/.test(employeeId) || BigInt(employeeId) <= 0n) {
@@ -228,6 +319,18 @@ export class EmployeeService {
         select: {
           employee_id: true,
           employee_user_id: true,
+          employee_branch_id: true,
+          user: {
+            select: {
+              User_Roles: {
+                select: {
+                  role: {
+                    select: { role_name: true },
+                  },
+                },
+              },
+            },
+          },
         },
       });
 
@@ -244,6 +347,7 @@ export class EmployeeService {
         employee_date_of_birth,
         employee_address,
         employee_status,
+        employee_branch_id,
         roles,
       } = dto;
 
@@ -302,7 +406,36 @@ export class EmployeeService {
         roleIds = existingRoles.map((item) => item.role_id);
       }
 
-      // 6. Update Employees and User_Roles in one transaction
+      // 6. Validate branch assignment and effective roles.
+      const finalRoles = roles ?? employee.user.User_Roles.map(
+        (item) => item.role.role_name,
+      );
+
+      const finalBranchId = employee_branch_id !== undefined
+        ? employee_branch_id
+        : employee.employee_branch_id;
+
+      const requiresBranch = finalRoles.some(
+        (role) => role === 'MANAGER' || role === 'EMPLOYEE',
+      );
+
+      if (requiresBranch && finalBranchId === null) {
+        throw new BadRequestException(
+          'Vui lòng phân công chi nhánh cho nhân viên.',
+        );
+      }
+
+      // Chỉ kiểm tra qua Branch Service khi có phân công/chuyển chi nhánh mới.
+      // Không gọi HTTP trong database transaction.
+      if (
+        employee_branch_id !== undefined &&
+        employee_branch_id !== null &&
+        employee_branch_id !== employee.employee_branch_id
+      ) {
+        await this.validateBranch(employee_branch_id, authorization);
+      }
+
+      // 7. Update Employees and User_Roles in one transaction
       await this.prisma.$transaction(async (tx) => {
         await tx.employees.update({
           where: {
@@ -329,6 +462,9 @@ export class EmployeeService {
             ...(employee_status !== undefined && {
               employee_status,
             }),
+            ...(employee_branch_id !== undefined && {
+              employee_branch_id,
+            }),
           },
         });
 
@@ -349,7 +485,7 @@ export class EmployeeService {
         }
       });
 
-      // 7. Return updated employee
+      // 8. Return updated employee
       const updatedEmployee =
         await this.prisma.employees.findUnique({
           where: {
@@ -357,6 +493,7 @@ export class EmployeeService {
           },
           select: {
             employee_id: true,
+            employee_branch_id: true,
             employee_code: true,
             employee_full_name: true,
             employee_gender: true,
@@ -392,6 +529,7 @@ export class EmployeeService {
         message: 'Cập nhật thông tin nhân viên thành công.',
         data: {
           employee_id: updatedEmployee.employee_id.toString(),
+          employee_branch_id: updatedEmployee.employee_branch_id,
           employee_code: updatedEmployee.employee_code,
           employee_full_name:
             updatedEmployee.employee_full_name,

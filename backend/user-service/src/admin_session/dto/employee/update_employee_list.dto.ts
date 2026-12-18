@@ -1,9 +1,12 @@
-
 import {
   IsArray,
   IsDateString,
   IsIn,
   IsOptional,
+  ValidateIf,
+  IsInt,
+  Min,
+  Max,
   IsString,
   ArrayNotEmpty,
   ArrayUnique,
@@ -12,7 +15,7 @@ import {
 } from 'class-validator';
 
 export class UpdateEmployeeListDto {
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsString()
   @MaxLength(20)
   @Matches(/\S/, {
@@ -20,7 +23,7 @@ export class UpdateEmployeeListDto {
   })
   employee_code?: string;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsString()
   @MaxLength(100)
   @Matches(/\S/, {
@@ -28,15 +31,15 @@ export class UpdateEmployeeListDto {
   })
   employee_full_name?: string;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsIn(['MALE', 'FEMALE', 'OTHER'])
   employee_gender?: string;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsDateString()
   employee_date_of_birth?: string;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsString()
   @MaxLength(255)
   @Matches(/\S/, {
@@ -44,12 +47,19 @@ export class UpdateEmployeeListDto {
   })
   employee_address?: string;
 
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @IsIn(['ACTIVE', 'INACTIVE', 'BLOCKED'])
   employee_status?: string;
 
-  // Một user có thể có nhiều role
+  // undefined: giữ nguyên; null: hủy phân công; number: phân công.
   @IsOptional()
+  @IsInt({ message: 'ID chi nhánh phải là số nguyên.' })
+  @Min(1)
+  @Max(2147483647)
+  employee_branch_id?: number | null;
+
+  // Một user có thể có nhiều role
+  @ValidateIf((_, value) => value !== undefined)
   @IsArray()
   @ArrayNotEmpty({
     message: 'Danh sách role không được để trống.',
