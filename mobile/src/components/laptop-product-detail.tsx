@@ -2,7 +2,10 @@ import { useCustomerToast } from '@/components/customer-toast';
 import { isAxiosError } from 'axios';
 import {
   ChevronLeft,
+  ChevronRight,
   ChevronDown,
+  CircleAlert,
+  RefreshCw,
   ShoppingCart,
   ShieldCheck,
   Truck,
@@ -18,6 +21,7 @@ import {
 import { StoreScrollView } from '@/components/store-scroll-to-top';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Image,
   Pressable,
   RefreshControl,
@@ -72,6 +76,14 @@ type PromotionDiscount = {
   sku: string;
   discountType: string;
   discountValue: number;
+};
+
+type PromotionResult = {
+  sku: string;
+  attempt: number;
+  refreshKey: number;
+  data: PromotionDiscount | null;
+  error: string;
 };
 const money = (value: number) =>
   new Intl.NumberFormat('vi-VN', {
@@ -185,7 +197,8 @@ export default function LaptopProductDetail({
   const [ssd, setSsd] = useState(initial?.ssd ?? product.ssd);
   const [color, setColor] = useState(initial?.colorSlug ?? '');
   const [imageIndex, setImageIndex] = useState(0);
-  const [promotion, setPromotion] = useState<PromotionDiscount | null>(null);
+  const [promotionResult, setPromotionResult] = useState<PromotionResult | null>(null);
+  const [promotionAttempt, setPromotionAttempt] = useState(0);
   const showToast = useCustomerToast();
   const addingLock = useRef(false);
   const [adding, setAdding] = useState(false);
@@ -223,49 +236,49 @@ export default function LaptopProductDetail({
     product.variants.forEach((variant) => map.set(variant.colorSlug, variant));
     return [...map.values()];
   }, [product.variants]);
+  // Khuyến mãi theo SKU đang chọn. Kéo để làm mới và nút thử lại đều có lượt tải riêng.
+  const selectedSku = selected?.sku;
+  const resolvedPromotion = promotionResult?.sku === selectedSku &&
+    promotionResult?.attempt === promotionAttempt && promotionResult?.refreshKey === refreshKey
+    ? promotionResult
+    : null;
+  const promotion = resolvedPromotion?.data ?? null;
+  const promotionLoading = Boolean(selectedSku && !resolvedPromotion);
+  const promotionError = resolvedPromotion?.error ?? '';
+
   useEffect(() => {
+    if (!selectedSku) return;
     let cancelled = false;
 
-    const loadPromotion = async () => {
-      const sku = selected?.sku;
-
-      if (!sku) {
-        setPromotion(null);
-        return;
-      }
-
-      setPromotion(null);
-
+    const fetchPromotion = async () => {
       try {
-        const response = await customerPromotionService.getDirectDiscount(sku);
-        const result =
-          response?.promotion ??
-          response?.data?.promotion ??
-          response?.data ??
-          response;
+        const response = await customerPromotionService.getDirectDiscount(selectedSku);
+        const result = response?.promotion ?? response?.data?.promotion ?? response?.data ?? response;
+        const data = result?.discountType && result?.discountValue != null ? result : null;
 
         if (!cancelled) {
-          setPromotion(
-            result?.discountType && result?.discountValue != null
-              ? result
-              : null,
-          );
+          setPromotionResult({ sku: selectedSku, attempt: promotionAttempt, refreshKey, data, error: '' });
         }
       } catch (error) {
-        console.error('Không thể tải khuyến mãi:', error);
-
         if (!cancelled) {
-          setPromotion(null);
+          // API tra theo SKU trả 404 khi sản phẩm chưa có khuyến mãi.
+          setPromotionResult({
+            sku: selectedSku,
+            attempt: promotionAttempt,
+            refreshKey,
+            data: null,
+            error: isAxiosError(error) && error.response?.status === 404
+              ? ''
+              : getErrorMessage(error, 'Chưa tải được thông tin khuyến mãi.'),
+          });
         }
       }
     };
 
-    loadPromotion();
+    void fetchPromotion();
 
-    return () => {
-      cancelled = true;
-    };
-  }, [selected?.sku, refreshKey]);
+    return () => { cancelled = true; };
+  }, [selectedSku, promotionAttempt, refreshKey]);
 
   const currentPrice = selected?.price ?? 0;
   const discountValue =
@@ -282,6 +295,15 @@ export default function LaptopProductDetail({
       ? `-${promotion.discountValue}%`
       : `-${money(promotion?.discountValue ?? 0)}`;
   const images = selected?.images?.length ? selected.images : [product.image];
+  const activeImageIndex = Math.min(imageIndex, images.length - 1);
+
+  function moveImage(direction: -1 | 1) {
+    setImageIndex((index) => {
+      const current = Math.min(index, images.length - 1);
+      return (current + direction + images.length) % images.length;
+    });
+  }
+
   const selectVariant = (variant: LaptopDetailVariant) => {
     setRam(variant.ram);
     setSsd(variant.ssd);
@@ -396,10 +418,31 @@ export default function LaptopProductDetail({
             </Text>
           ) : null}
           <Image
-            source={{ uri: imageUrl(images[imageIndex] ?? images[0]) }}
+            source={{ uri: imageUrl(images[activeImageIndex]) }}
             className="h-full w-full"
             resizeMode="contain"
           />
+          {/* Điều hướng bộ ảnh của biến thể đang chọn */}
+          {images.length > 1 && (
+            <View pointerEvents="box-none" className="absolute inset-x-3 inset-y-0 flex-row items-center justify-between">
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Ảnh trước"
+                onPress={() => moveImage(-1)}
+                className="h-11 w-11 items-center justify-center rounded-full border border-slate-200 bg-white shadow-sm active:bg-teal-50"
+              >
+                <ChevronLeft size={20} color="#475569" />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Ảnh tiếp theo"
+                onPress={() => moveImage(1)}
+                className="h-11 w-11 items-center justify-center rounded-full border border-slate-200 bg-white shadow-sm active:bg-teal-50"
+              >
+                <ChevronRight size={20} color="#475569" />
+              </Pressable>
+            </View>
+          )}
         </View>
         <ScrollView
           horizontal
@@ -409,8 +452,11 @@ export default function LaptopProductDetail({
           {images.map((image, index) => (
             <Pressable
               key={`${image}-${index}`}
+              accessibilityRole="button"
+              accessibilityLabel={`Ảnh ${index + 1}`}
+              accessibilityState={{ selected: index === activeImageIndex }}
               onPress={() => setImageIndex(index)}
-              className={`mr-2 h-16 w-16 rounded-xl border-2 p-1 ${index === imageIndex ? 'border-teal-600' : 'border-slate-200'}`}
+              className={`mr-2 h-16 w-16 rounded-xl border-2 p-1 ${index === activeImageIndex ? 'border-teal-600' : 'border-slate-200'}`}
             >
               <Image
                 source={{ uri: imageUrl(image) }}
@@ -439,6 +485,11 @@ export default function LaptopProductDetail({
         <Text className="text-sm text-slate-500">
           {selected?.ram} · {selected?.ssd} · {selected?.color}
         </Text>
+        {selected && (
+          <Text className="mt-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+            {promotionLoading || promotionError ? 'Giá niêm yết' : 'Giá bán'}
+          </Text>
+        )}
         <Text className="mt-2 text-3xl font-extrabold text-teal-700">
           {selected
             ? money(hasPromotion ? finalPrice : currentPrice)
@@ -459,6 +510,38 @@ export default function LaptopProductDetail({
             Tiết kiệm {money(savedAmount)}
           </Text>
         ) : null}
+        {promotionLoading && (
+          <View className="mt-3 flex-row items-center gap-2">
+            <ActivityIndicator size="small" color="#64748b" />
+            <Text accessibilityLiveRegion="polite" className="text-xs text-slate-500">
+              Đang kiểm tra khuyến mãi…
+            </Text>
+          </View>
+        )}
+        {!!promotionError && (
+          <View className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2">
+            <View className="flex-row items-start gap-2">
+              <CircleAlert size={16} color="#92400e" />
+              <View className="min-w-0 flex-1">
+                <Text accessibilityRole="alert" className="text-sm font-semibold text-amber-900">
+                  Chưa xác nhận được ưu đãi
+                </Text>
+                <Text className="mt-1 text-xs leading-5 text-amber-900">
+                  {promotionError} Giá đang hiển thị là giá niêm yết. Vui lòng kiểm tra giá tại giỏ hàng trước khi đặt hàng.
+                </Text>
+              </View>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setPromotionAttempt((attempt) => attempt + 1)}
+              className="mt-2 min-h-11 flex-row items-center gap-1.5 self-start rounded-lg border border-amber-200 bg-white px-3 active:bg-amber-100"
+            >
+              <RefreshCw size={14} color="#92400e" />
+              <Text className="text-xs font-semibold text-amber-900">Thử tải lại</Text>
+            </Pressable>
+          </View>
+        )}
+
         <Text className="mb-2 mt-5 font-bold text-slate-800">RAM:</Text>
         <View className="flex-row flex-wrap gap-2">
           {rams.map((value) => {
