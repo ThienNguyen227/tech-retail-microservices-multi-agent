@@ -298,7 +298,7 @@ export default function CustomerHeader({ children }: { children: ReactNode }) {
               value={keyword}
               onChangeText={updateKeyword}
               maxLength={100}
-              placeholder="Tìm sản phẩm, thương hiệu..."
+              placeholder="Tìm kiếm tên sản phẩm..."
               placeholderTextColor="#94a3b8"
               returnKeyType="search"
               submitBehavior="submit"
