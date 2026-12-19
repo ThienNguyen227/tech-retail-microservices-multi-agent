@@ -1,4 +1,3 @@
-
 import {
   Injectable,
   BadRequestException,
@@ -20,7 +19,7 @@ import {
 class ConfiguredWarehouseService extends WarehouseCommonService {
   constructor(
     prisma: PrismaService,
-    private readonly warehouseConfig: WarehouseConfig,
+    warehouseConfig: WarehouseConfig,
   ) {
     super(prisma, warehouseConfig);
   }
@@ -29,7 +28,7 @@ class ConfiguredWarehouseService extends WarehouseCommonService {
     try {
       await this.checkPermission(
         accessToken,
-        `${this.warehouseConfig.permissionPrefix}:read`,
+        'warehouse:read',
       );
 
       return true;
@@ -65,7 +64,6 @@ export class WarehouseService {
       inventoryId: inventory.inventory_id,
       branchId: inventory.inventory_branch_id,
       warehouseName: `Kho ${inventory.inventory_id}`,
-      permissionPrefix: `ware-house-${inventory.inventory_id}`,
     });
   }
 
@@ -103,6 +101,47 @@ export class WarehouseService {
   // 3. GET ACCESSIBLE WAREHOUSES
   // ======================================================
 
+  // async getWarehouses(accessToken: string) {
+  //   const inventories = await this.prisma.inventory.findMany({
+  //     select: {
+  //       inventory_id: true,
+  //       inventory_branch_id: true,
+  //     },
+
+  //     orderBy: {
+  //       inventory_id: 'asc',
+  //     },
+  //   });
+
+  //   const results = await Promise.all(
+  //     inventories.map(async (inventory) => {
+  //       const warehouse =
+  //         this.createWarehouseService(inventory);
+
+  //       const allowed = await warehouse.canRead(accessToken);
+
+  //       return {
+  //         allowed,
+  //         inventory,
+  //       };
+  //     }),
+  //   );
+
+  //   const data = results
+  //     .filter((item) => item.allowed)
+  //     .map(({ inventory }) => ({
+  //       inventory_id: inventory.inventory_id,
+  //       inventory_branch_id: inventory.inventory_branch_id,
+  //       warehouse_name: `Kho ${inventory.inventory_id}`,
+  //     }));
+
+  //   return {
+  //     success: true,
+  //     message: 'Lấy danh sách kho thành công.',
+  //     total: data.length,
+  //     data,
+  //   };
+  // }
   async getWarehouses(accessToken: string) {
     const inventories = await this.prisma.inventory.findMany({
       select: {
@@ -115,27 +154,29 @@ export class WarehouseService {
       },
     });
 
+    // Kiểm tra người dùng có quyền đọc ít nhất một kho
     const results = await Promise.all(
       inventories.map(async (inventory) => {
-        const warehouse =
-          this.createWarehouseService(inventory);
+        const warehouse = this.createWarehouseService(inventory);
 
-        const allowed = await warehouse.canRead(accessToken);
-
-        return {
-          allowed,
-          inventory,
-        };
+        return warehouse.canRead(accessToken);
       }),
     );
 
-    const data = results
-      .filter((item) => item.allowed)
-      .map(({ inventory }) => ({
-        inventory_id: inventory.inventory_id,
-        inventory_branch_id: inventory.inventory_branch_id,
-        warehouse_name: `Kho ${inventory.inventory_id}`,
-      }));
+    const allowed = results.some((result) => result === true);
+
+    if (!allowed) {
+      throw new ForbiddenException(
+        'Bạn không có quyền xem danh sách kho.',
+      );
+    }
+
+    // Trả về danh sách tất cả kho
+    const data = inventories.map((inventory) => ({
+      inventory_id: inventory.inventory_id,
+      inventory_branch_id: inventory.inventory_branch_id,
+      warehouse_name: `Kho ${inventory.inventory_id}`,
+    }));
 
     return {
       success: true,
