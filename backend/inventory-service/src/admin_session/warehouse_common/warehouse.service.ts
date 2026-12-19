@@ -18,7 +18,6 @@ export interface WarehouseConfig {
   readonly inventoryId: number;
   readonly branchId: number;
   readonly warehouseName: string;
-  readonly permissionPrefix: string;
 }
 
 // Logic nghiệp vụ dùng chung. Chỉ các Service con mới được NestJS inject.
@@ -40,10 +39,6 @@ export abstract class WarehouseService {
     return this.config.warehouseName;
   }
 
-  protected get permissionPrefix(): string {
-    return this.config.permissionPrefix;
-  }
-
   // ======================================================
   // CHECK PERMISSION
   // ======================================================
@@ -52,6 +47,12 @@ export abstract class WarehouseService {
     accessToken: string,
     permissionName: string,
   ): Promise<void> {
+    if (!Number.isSafeInteger(this.branchId) || this.branchId <= 0) {
+      throw new InternalServerErrorException(
+        `Chi nhánh của ${this.warehouseName} không hợp lệ.`,
+      );
+    }
+
     const userServiceUrl =
       process.env.USER_SERVICE_URL?.replace(/\/+$/, '');
 
@@ -70,6 +71,7 @@ export abstract class WarehouseService {
         `${userServiceUrl}/api/v1/admin-session/user-service/check-permission`,
         {
           permission_name: permissionName,
+          branch_id: this.branchId,
         },
         {
           headers: {
@@ -122,7 +124,7 @@ export abstract class WarehouseService {
 
     await this.checkPermission(
       accessToken,
-      `${this.permissionPrefix}:read`,
+      'warehouse:read',
     );
 
     try {
@@ -342,7 +344,7 @@ export abstract class WarehouseService {
 
     await this.checkPermission(
       accessToken,
-      `${this.permissionPrefix}-add-skus:create`,
+      'warehouse-sku:create',
     );
 
     // =========================================
@@ -729,7 +731,7 @@ export abstract class WarehouseService {
 
     await this.checkPermission(
       accessToken,
-      `${this.permissionPrefix}-update-sku:update`,
+      'warehouse-sku:update',
     );
 
     // =========================================
@@ -1122,7 +1124,7 @@ export abstract class WarehouseService {
 
     await this.checkPermission(
       accessToken,
-      `${this.permissionPrefix}-add-serials:create`,
+      'warehouse-serial:create',
     );
 
     // =========================================
@@ -1572,7 +1574,7 @@ export abstract class WarehouseService {
 
     await this.checkPermission(
       accessToken,
-      `${this.permissionPrefix}-update-serial:update`,
+      'warehouse-serial:update',
     );
 
     // =========================================
@@ -2081,7 +2083,7 @@ export abstract class WarehouseService {
 
     await this.checkPermission(
       accessToken,
-      `${this.permissionPrefix}-export:create`,
+      'warehouse:export',
     );
 
     // =========================================
