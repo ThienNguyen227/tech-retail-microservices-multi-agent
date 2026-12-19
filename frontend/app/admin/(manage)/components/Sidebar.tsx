@@ -7,7 +7,7 @@ import {
   LayoutDashboard, Users, ShieldCheck, ChevronRight, UserPlus,
   PanelLeftClose, PanelLeftOpen, ContactRound, UserCog, UserRound,
   ShoppingBag, Warehouse, Boxes, Store, Tags, Package, FolderTree,
-  Tag, Wallet, type LucideIcon,
+  Tag, Wallet, BarChart3, type LucideIcon,
 } from "lucide-react";
 
 import { adminUserService } from "@/lib/axios/services/admin-services/user_service";
@@ -33,6 +33,7 @@ type MenuGroup = {
 const ROLE_MENU_PATHS = {
   ADMIN: [
     "/admin/dashboard",
+    "/admin/report",
     "/admin/manage-account",
     "/admin/create-employee",
     "/admin/manage-employee",
@@ -48,6 +49,7 @@ const ROLE_MENU_PATHS = {
     "/admin/manage-warranty",
   ],
   MANAGER: [
+    "/admin/report",
     "/admin/employee-information",
     "/admin/manage-branch-employee",
     "/admin/manage-customer",
@@ -84,6 +86,7 @@ const MENU_GROUPS: MenuGroup[] = [
     title: "Tổng quan",
     items: [
       { title: "Dashboard", href: DASHBOARD_PATH, icon: LayoutDashboard },
+      { title: "Báo cáo", href: "/admin/report", icon: BarChart3 },
     ],
   },
   {

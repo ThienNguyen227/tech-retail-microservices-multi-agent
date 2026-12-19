@@ -8,6 +8,7 @@ import { StockListModule } from './inventories/stock_list/stock_list.module';
 import { InventoryListModule } from './admin_session/inventory_list/inventory_list.module';
 import { DashboardAdminModule } from './admin_session/dashboard/dashboard.module';
 import { WarehouseModule } from './admin_session/warehouse/warehouse.module';
+import { ReportModule } from './admin_session/report/report.module';
 
 // MULTI-AGENT
 import { MultiAgentCheckStockAvailabilityModule } from './customer_session/multi_agent/check_stock_availability/check_stock_availability.module'; 
@@ -24,6 +25,7 @@ import { MultiAgentCheckStockAvailabilityModule } from './customer_session/multi
     InventoryListModule,
     DashboardAdminModule,
     WarehouseModule,
+    ReportModule,
 
     // MULTI-AGENT
     MultiAgentCheckStockAvailabilityModule,
