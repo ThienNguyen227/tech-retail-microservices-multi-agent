@@ -16,6 +16,7 @@ import { CancelOrderModule } from './customer_session/cancel_order/cancel_order.
 import { OrderListModule } from './admin_session/order_list/order_list.module';
 import { OrderProcessingStatusModule } from './admin_session/order_processing_status/order_processing_status.module';
 import { DashboardAdminModule } from './admin_session/dashboard/dashboard.module';
+import { ReportModule } from './admin_session/report/report.module';
 // AI-SESSION
 import { CalculateFinalPriceModule } from './ai_session/calculate_final_price/calculate_final_price.module';
 import { SearchOrderModule } from './ai_session/search_order/search_order.module';
@@ -50,6 +51,7 @@ import { MultiAgentOrderInformationModule } from './customer_session/multi_agent
     OrderListModule,
     OrderProcessingStatusModule,
     DashboardAdminModule,
+    ReportModule,
 
     // AI-SESSION
     CalculateFinalPriceModule,
