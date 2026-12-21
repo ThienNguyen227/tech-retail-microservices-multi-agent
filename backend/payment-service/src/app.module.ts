@@ -14,6 +14,7 @@ import { GetTransactionStatusModule } from './payment/get_transaction_status/get
 // ADMIN-SESSION
 import { PaymentListAdminModule } from './admin_session/payment_list/payment_list.module';
 import { PaymentMethodAdminModule } from './admin_session/payment_method/payment_method.module';
+import { AdminMultiAgentModule } from './admin_session/multi_agent/multi_agent.module';
 
 @Module({
   imports: [
@@ -39,6 +40,7 @@ import { PaymentMethodAdminModule } from './admin_session/payment_method/payment
     // ADMIN SESSION
     PaymentListAdminModule,
     PaymentMethodAdminModule,
+    AdminMultiAgentModule,
   ],
 
   controllers: [],

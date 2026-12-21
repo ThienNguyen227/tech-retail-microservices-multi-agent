@@ -9,6 +9,7 @@ import { SearchWarrantyModule } from './ai_session/search_warranty/search_warran
 
 // MULTI-AGENT
 import { WarrantyInformationMultiAgentModule } from './customer_session/multi_agent/warranty_information/warranty_information.module';
+import { AdminMultiAgentModule } from './admin_sesion/multi_agent/multi_agent.module';
 @Module({
   imports: [
     PrismaModule, 
@@ -27,6 +28,7 @@ import { WarrantyInformationMultiAgentModule } from './customer_session/multi_ag
 
     // MULTI-AGENT
     WarrantyInformationMultiAgentModule,
+    AdminMultiAgentModule,
   ],
 })
 export class AppModule {}

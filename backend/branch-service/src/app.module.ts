@@ -12,6 +12,7 @@ import { BranchBusinessHourModule } from './admin_session/branch_business_hour/b
 // MULTI-AGENT
 import { BranchListMultiAgentModule } from './customer_session/multi_agent/branch_list/branch_list.module';
 import { BranchDetailMultiAgentModule } from './customer_session/multi_agent/branch_detail/branch_detail.module';
+import { AdminMultiAgentModule } from './admin_session/multi_agent/multi_agent.module';
 
 @Module({
   imports: 
@@ -28,6 +29,7 @@ import { BranchDetailMultiAgentModule } from './customer_session/multi_agent/bra
     // MULTI-AGENT
     BranchListMultiAgentModule,
     BranchDetailMultiAgentModule,
+    AdminMultiAgentModule,
 
   ],
   controllers: [],

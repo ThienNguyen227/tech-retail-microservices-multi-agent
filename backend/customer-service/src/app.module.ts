@@ -17,6 +17,7 @@ import { DashboardAdminModule } from './admin_session/dashboard/dashboard.module
 // MULTI-AGENT SESSION
 import { CustomerInformationMultiAgent } from './customer-session/multi_agent/customer_information/customer_information.module';
 import { CustomerAddressMultiAgent } from './customer-session/multi_agent/customer_address/customer_address.module';
+import { AdminMultiAgentModule } from './admin_session/multi_agent/multi_agent.module';
 
 @Module({
   imports: [
@@ -39,6 +40,7 @@ import { CustomerAddressMultiAgent } from './customer-session/multi_agent/custom
     // MULTI-AGENT SESSION
     CustomerInformationMultiAgent,
     CustomerAddressMultiAgent,
+    AdminMultiAgentModule,
   ],
 })
 export class AppModule {}
