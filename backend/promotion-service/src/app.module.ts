@@ -20,6 +20,7 @@ import { PromotionSchedulerModule } from './admin_session/scheduler/promotion_sc
 
 // MULTI-AGENT
 import { MultiAgentCouponModule } from './customer_session/multi_agent/coupon/coupon.module';
+import { MultiAgentPromotionModule } from './customer_session/multi_agent/promotion/promotion.module';
 
 @Module({
   imports: [
@@ -42,7 +43,12 @@ import { MultiAgentCouponModule } from './customer_session/multi_agent/coupon/co
     PublishPromotionModule,
     CancelPromotionModule,
     PromotionSchedulerModule,
+
+    // MULTI-AGENT
     MultiAgentCouponModule,
+    MultiAgentPromotionModule,
+
+
   ],
 
   controllers: [],

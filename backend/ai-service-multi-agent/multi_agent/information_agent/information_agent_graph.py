@@ -20,18 +20,25 @@ from ..customer_agent.customer_tools.customer_session import (
     get_customer_information,
 )
 
-# BRANCH TOOLS
+# 5. BRANCH TOOLS
 from ..branch_agent.branch_tools.customer_session import (
     get_branch_list,
     get_branch_detail,
 )
 
+# 7. ORDER TOOLS
 from ..order_agent.order_tools.customer_session import (
     get_order_list, 
     get_order_detail,
 )
 
-# WARRANTY TOOLS
+# 8. PROMOTION TOOLS
+from ..promotion_agent.promotion_tools.customer_session import (
+    get_all_promotions,
+    get_promotion_detail,
+)
+
+# 10. WARRANTY TOOLS
 from ..warranty_agent.warranty_tools.customer_session import (
     get_warranty_list,
     get_warranty_detail,
@@ -77,6 +84,10 @@ tools = [
     # Order Service
     get_order_list,
     get_order_detail,
+
+    # Promotion Service
+    get_all_promotions,
+    get_promotion_detail,
 
     # Warranty Service
     get_warranty_list,
