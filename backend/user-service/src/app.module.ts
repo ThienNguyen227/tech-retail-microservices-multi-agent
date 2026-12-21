@@ -34,6 +34,7 @@ import { SearchUserModule } from './ai_session/search_user/search_user.module';
 
 // MULTI-AGENT SESSION
 import { MultiAgentModule } from './customer_session/multi_agent/multi_agent.module';
+import { AdminMultiAgentModule } from './admin_session/multi_agent/multi_agent.module';
 
 @Module({
   imports: [
@@ -79,6 +80,8 @@ import { MultiAgentModule } from './customer_session/multi_agent/multi_agent.mod
 
     // MULTI-AGENT SESSION
     MultiAgentModule,
+    AdminMultiAgentModule,
+    
   ],
 })
 export class AppModule {}

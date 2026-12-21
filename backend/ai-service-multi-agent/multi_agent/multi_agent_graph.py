@@ -13,12 +13,12 @@ from langchain_core.messages import (
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import StateGraph, MessagesState, START, END
-from langgraph.checkpoint.mongodb import MongoDBSaver
+# from langgraph.checkpoint.mongodb import MongoDBSaver
 from langgraph.types import Send
 from langgraph.runtime import Runtime
 from langgraph.errors import GraphBubbleUp
 
-from .multi_agent_database import mongo_client
+# from .multi_agent_database import mongo_client
 from .supervisor_prompt import SUPERVISOR_PROMPT, AGENT_DESCRIPTIONS
 from .information_agent.information_agent_graph import information_agent
 from .profile_agent.profile_agent_graph import (
@@ -772,6 +772,7 @@ builder.add_edge("aggregate", END)
 
 
 # 11. Checkpointer và Compile
-checkpointer = MongoDBSaver(mongo_client, db_name="multi_agent_service")
-multi_agent = builder.compile(checkpointer=checkpointer)
+# checkpointer = MongoDBSaver(mongo_client, db_name="multi_agent_service")
+# multi_agent = builder.compile(checkpointer=checkpointer)
 
+multi_agent = builder.compile()
