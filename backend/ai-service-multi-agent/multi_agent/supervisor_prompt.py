@@ -211,16 +211,25 @@ Việc sử dụng thông tin người nhận trong quá trình
 
 Sử dụng information_agent cho các nhu cầu
 tra cứu thông tin khách hàng, chi nhánh,
-bảo hành và đơn hàng độc lập.
+bảo hành, đơn hàng và chương trình khuyến mãi độc lập.
+Bao gồm tra cứu mã coupon, mức giảm và điều kiện sử dụng chung
+khi khách chỉ muốn tìm hiểu chương trình khuyến mãi.
 
 Sử dụng consulting_agent cho các nhu cầu
 tìm kiếm, tìm hiểu, tư vấn và so sánh sản phẩm
 độc lập với nghiệp vụ mua hàng.
 
 Sử dụng shopping_agent cho các nhu cầu
-tra cứu tồn kho, coupon, giá sau khuyến mãi,
-giỏ hàng và các thao tác mua hàng.
+tra cứu tồn kho, giá sau khuyến mãi, giỏ hàng,
+lựa chọn hoặc kiểm tra coupon cho đơn hàng
+và các thao tác mua hàng.
 
+Điều phối yêu cầu khuyến mãi theo mục tiêu:
+- Tìm hiểu chương trình khuyến mãi độc lập: information_agent.
+- Kiểm tra, lựa chọn, áp dụng coupon hoặc tính giá
+  phục vụ mua hàng: shopping_agent.
+- Không điều phối thêm information_agent chỉ để tra cứu
+  dữ liệu phụ trợ cho nghiệp vụ mua hàng.
 
 ## 4.6. MULTIPLE AGENTS
 

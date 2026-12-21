@@ -206,3 +206,215 @@ async def get_all_coupons(
     )
 
     return result
+
+# ==================== PROMOTION VALIDATION ====================
+def _is_valid_promotion(promotion):
+    if not isinstance(promotion, dict):
+        return False
+
+    promotion_id = promotion.get("promotion_id")
+    promotion_name = promotion.get("promotion_name")
+    promotion_description = promotion.get("promotion_description")
+    promotion_type = promotion.get("promotion_type")
+    promotion_start_at = promotion.get("promotion_start_at")
+    promotion_end_at = promotion.get("promotion_end_at")
+
+    return (
+        type(promotion_id) is int
+        and promotion_id > 0
+        and isinstance(promotion_name, str)
+        and bool(promotion_name.strip())
+        and isinstance(promotion_description, str)
+        and promotion_type in ["DIRECT_DISCOUNT", "COUPON"]
+        and isinstance(promotion_start_at, str)
+        and bool(promotion_start_at.strip())
+        and isinstance(promotion_end_at, str)
+        and bool(promotion_end_at.strip())
+    )
+
+
+# ==================== DISCOUNT VALIDATION ====================
+def _is_valid_discount(discount_type, discount_value):
+    return (
+        discount_type in ["PERCENTAGE", "FIXED_AMOUNT"]
+        and _is_valid_number(discount_value)
+        and (
+            discount_type != "PERCENTAGE"
+            or discount_value <= 100
+        )
+    )
+
+
+# ==================== 2. GET ALL PROMOTIONS ====================
+async def get_all_promotions(
+    access_token: str,
+):
+    # 1. CALL API
+    result = await _get_request(
+        path=f"{API_PREFIX}/promotions",
+        access_token=access_token,
+    )
+
+    if result["success"] is not True:
+        return result
+
+    # 2. VALIDATE RESPONSE
+    promotions = result["data"]
+
+    if not isinstance(promotions, list):
+        return _error_response(
+            "Dữ liệu danh sách khuyến mãi không hợp lệ.",
+            502,
+        )
+
+    # 3. VALIDATE PROMOTION INFORMATION
+    for promotion in promotions:
+        if not _is_valid_promotion(promotion):
+            return _error_response(
+                "Thông tin chương trình khuyến mãi không hợp lệ.",
+                502,
+            )
+
+    # 4. RETURN RESULT
+    result["message"] = (
+        "Tra cứu danh sách chương trình khuyến mãi thành công."
+        if promotions
+        else "Hiện tại không có chương trình khuyến mãi đang diễn ra."
+    )
+
+    return result
+
+
+# ==================== 3. GET PROMOTION DETAIL ====================
+async def get_promotion_detail(
+    promotion_id: int,
+    access_token: str,
+):
+    # 1. VALIDATE INPUT
+    if type(promotion_id) is not int or promotion_id <= 0:
+        return _error_response(
+            "ID chương trình khuyến mãi không hợp lệ.",
+            400,
+        )
+
+    # 2. CALL API
+    result = await _get_request(
+        path=f"{API_PREFIX}/promotions/{promotion_id}",
+        access_token=access_token,
+    )
+
+    if result["success"] is not True:
+        return result
+
+    # 3. VALIDATE PROMOTION INFORMATION
+    promotion = result["data"]
+
+    if (
+        not _is_valid_promotion(promotion)
+        or promotion.get("promotion_id") != promotion_id
+    ):
+        return _error_response(
+            "Dữ liệu chi tiết chương trình khuyến mãi không hợp lệ.",
+            502,
+        )
+
+    promotion_type = promotion.get("promotion_type")
+    promotion_skus = promotion.get("promotion_skus")
+    promotion_coupons = promotion.get("promotion_coupons")
+
+    if (
+        not isinstance(promotion_skus, list)
+        or not isinstance(promotion_coupons, list)
+    ):
+        return _error_response(
+            "Dữ liệu SKU hoặc coupon không hợp lệ.",
+            502,
+        )
+
+    # 4. VALIDATE PROMOTION TYPE
+    if (
+        promotion_type == "DIRECT_DISCOUNT"
+        and promotion_coupons
+    ) or (
+        promotion_type == "COUPON"
+        and promotion_skus
+    ):
+        return _error_response(
+            "Dữ liệu không phù hợp với loại khuyến mãi.",
+            502,
+        )
+
+    # 5. VALIDATE PROMOTION SKUS
+    for item in promotion_skus:
+        if not isinstance(item, dict):
+            return _error_response(
+                "Dữ liệu SKU khuyến mãi không hợp lệ.",
+                502,
+            )
+
+        sku = item.get("sku")
+        discount_type = item.get("discount_type")
+        discount_value = item.get("discount_value")
+
+        if (
+            not isinstance(sku, str)
+            or not sku.strip()
+            or not _is_valid_discount(
+                discount_type,
+                discount_value,
+            )
+        ):
+            return _error_response(
+                "Thông tin giảm giá theo SKU không hợp lệ.",
+                502,
+            )
+
+    # 6. VALIDATE PROMOTION COUPONS
+    for coupon in promotion_coupons:
+        if not isinstance(coupon, dict):
+            return _error_response(
+                "Dữ liệu coupon không hợp lệ.",
+                502,
+            )
+
+        coupon_id = coupon.get("coupon_id")
+        coupon_code = coupon.get("coupon_code")
+        discount_type = coupon.get("discount_type")
+        discount_value = coupon.get("discount_value")
+        min_order_value = coupon.get("min_order_value")
+        max_discount_value = coupon.get("max_discount_value")
+        remaining_usage = coupon.get("remaining_usage")
+
+        if (
+            type(coupon_id) is not int
+            or coupon_id <= 0
+            or not isinstance(coupon_code, str)
+            or not coupon_code.strip()
+            or not _is_valid_discount(
+                discount_type,
+                discount_value,
+            )
+            or not _is_valid_number(min_order_value)
+            or type(remaining_usage) is not int
+            or remaining_usage <= 0
+        ):
+            return _error_response(
+                "Thông tin coupon khuyến mãi không hợp lệ.",
+                502,
+            )
+
+        if (
+            max_discount_value is not None
+            and not _is_valid_number(max_discount_value)
+        ):
+            return _error_response(
+                "Giá trị giảm tối đa không hợp lệ.",
+                502,
+            )
+
+    # 7. RETURN RESULT
+    result["message"] = (
+        "Tra cứu chi tiết chương trình khuyến mãi thành công."
+    )
+
+    return result
