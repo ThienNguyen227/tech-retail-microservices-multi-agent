@@ -10,6 +10,7 @@ from langgraph.prebuilt import ToolNode, tools_condition
 
 from .admin_information_agent_prompt import ADMIN_INFORMATION_AGENT_PROMPT
 
+
 # 1. USER TOOLS
 from ..user_agent.user_tools.admin_session import (
     get_account_information,
@@ -17,6 +18,35 @@ from ..user_agent.user_tools.admin_session import (
     get_employee_list,
     get_employee_detail,
 )
+
+# 2. CUSTOMER TOOLS
+from ..customer_agent.customer_tools.admin_session import (
+    search_customer,
+    get_customer_detail,
+)
+
+# 3. BRANCH TOOLS
+from ..branch_agent.branch_tools.admin_session import (
+    get_branch_list,
+    get_branch_detail,
+)
+
+# 4. ORDER TOOLS
+from ..order_agent.order_tools.admin_session import (
+    get_order_list,
+    get_order_detail,
+)
+
+# 5. PAYMENT TOOLS
+from ..payment_agent.payment_tools.admin_session import (
+    get_payment_detail,
+)
+
+# 6. WARRANTY TOOLS
+from ..warranty_agent.warranty_tools.admin_session import (
+    get_warranty_detail,
+)
+
 
 load_dotenv()
 
@@ -50,6 +80,24 @@ tools = [
     search_user,
     get_employee_list,
     get_employee_detail,
+
+    # Customer Service
+    search_customer,
+    get_customer_detail,
+
+    # Branch Service
+    get_branch_list,
+    get_branch_detail,
+
+    # Order Service
+    get_order_list,
+    get_order_detail,
+
+    # Payment Service
+    get_payment_detail,
+
+    # Warranty Service
+    get_warranty_detail,
 ]
 
 llm_with_tools = llm.bind_tools(tools)
