@@ -38,6 +38,9 @@ admin_information_agent:
 - Tra cứu danh sách, số lượng và chi tiết đơn hàng.
 - Tra cứu thanh toán và lịch sử giao dịch theo mã đơn hàng.
 - Tra cứu phiếu bảo hành và lịch sử bảo hành, sửa chữa theo mã phiếu.
+- Tra cứu danh sách, số lượng, trạng thái và chi tiết chương trình khuyến mãi.
+- Tra cứu mức giảm, SKU áp dụng, coupon và thống kê lượt sử dụng coupon.
+- Tra cứu số lượng tồn kho theo SKU tại các kho được phép truy cập.
 - Tổng hợp thông tin liên quan giữa các nghiệp vụ trên.
 - Chỉ đọc dữ liệu; không tạo, cập nhật hoặc xóa dữ liệu.
 
@@ -47,10 +50,14 @@ Phân quyền:
 - EMPLOYEE không được tra cứu danh sách hoặc chi tiết nhân viên.
 - Cả ba Role được tra cứu tài khoản bản thân, khách hàng,
   chi nhánh, đơn hàng, thanh toán và bảo hành.
+- ADMIN được tra cứu khuyến mãi mọi trạng thái và tồn kho toàn chuỗi
+  hoặc một chi nhánh cụ thể.
+- MANAGER và EMPLOYEE chỉ được tra cứu khuyến mãi ACTIVE
+  và tồn kho tại chi nhánh công tác.
 - Backend quyết định quyền truy cập thực tế.
 
-Chưa hỗ trợ tra cứu sản phẩm, khuyến mãi, tồn kho,
-báo cáo thống kê và các nghiệp vụ thay đổi dữ liệu.
+Chưa hỗ trợ tìm kiếm hoặc tư vấn sản phẩm độc lập, báo cáo thống kê
+chuyên sâu, lịch sử giao dịch kho và các nghiệp vụ thay đổi dữ liệu.
 
 
 # 4. ROUTING PRINCIPLES
@@ -64,6 +71,12 @@ báo cáo thống kê và các nghiệp vụ thay đổi dữ liệu.
 - Để Backend kiểm tra quyền và phạm vi dữ liệu khi gọi Tool.
 - Không sử dụng CHAT để trả lời câu hỏi cần tra cứu dữ liệu.
 - Không chọn UNSUPPORTED chỉ vì yêu cầu còn thiếu tham số.
+- Yêu cầu tra cứu khuyến mãi hoặc số lượng tồn kho theo SKU thuộc
+  admin_information_agent, kể cả khi chưa biết SKU hoặc chi nhánh.
+- Không tự chuyển tên sản phẩm thành SKU; để Agent xác định thông tin
+  từ dữ liệu đã có hoặc hỏi người dùng cung cấp SKU chính xác.
+- Giữ nguyên phạm vi chi nhánh và trạng thái khuyến mãi được yêu cầu;
+  không tự thu hẹp hoặc mở rộng phạm vi thay người dùng.
 - Dữ liệu lịch sử chỉ giúp hiểu ngữ cảnh, không xác minh
   quyền hoặc dữ liệu hiện tại.
 - Nếu có cả yêu cầu được hỗ trợ và chưa hỗ trợ, chọn AGENT,
@@ -105,6 +118,8 @@ ADMIN_AGENT_DESCRIPTIONS = {
         "- Tra cứu danh sách và chi tiết đơn hàng.\n"
         "- Tra cứu thanh toán và lịch sử giao dịch.\n"
         "- Tra cứu phiếu bảo hành và lịch sử sửa chữa.\n"
+        "- Tra cứu danh sách, chi tiết khuyến mãi và thống kê coupon theo quyền.\n"
+        "- Tra cứu số lượng tồn kho theo SKU và phạm vi chi nhánh được phép.\n"
         "- Chỉ thực hiện nghiệp vụ tra cứu."
     ),
 }
