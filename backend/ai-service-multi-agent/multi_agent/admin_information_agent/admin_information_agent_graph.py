@@ -25,41 +25,47 @@ from ..customer_agent.customer_tools.admin_session import (
     get_customer_detail,
 )
 
-# 3. BRANCH TOOLS
+# 5. BRANCH TOOLS
 from ..branch_agent.branch_tools.admin_session import (
     get_branch_list,
     get_branch_detail,
 )
 
-# 4. ORDER TOOLS
+# 6. INVENTORY TOOLS
+from ..inventory_agent.inventory_tools.admin_session import (
+    check_stock_availability,
+)
+
+# 7. ORDER TOOLS
 from ..order_agent.order_tools.admin_session import (
     get_order_list,
     get_order_detail,
 )
 
-# 5. PAYMENT TOOLS
+# 8. PROMOTION TOOLS
+from ..promotion_agent.promotion_tools.admin_session import (
+    get_all_promotions,
+    get_promotion_detail,
+)
+
+# 9. PAYMENT TOOLS
 from ..payment_agent.payment_tools.admin_session import (
     get_payment_detail,
 )
 
-# 6. WARRANTY TOOLS
+# 10. WARRANTY TOOLS
 from ..warranty_agent.warranty_tools.admin_session import (
     get_warranty_detail,
 )
 
-
 load_dotenv()
 
-
 # 1. LLM
-
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL")
-
 if not OLLAMA_BASE_URL:
     raise RuntimeError(
         "Thiếu biến môi trường OLLAMA_BASE_URL."
     )
-
 
 llm = ChatOllama(
     model=os.getenv("AGENT_MODEL", "qwen3.5:4b"),
@@ -71,32 +77,37 @@ llm = ChatOllama(
     keep_alive=-1,
 )
 
-
 # 2. TOOLS
-
 tools = [
-    # User Service
+    # 1. User Service
     get_account_information,
     search_user,
     get_employee_list,
     get_employee_detail,
 
-    # Customer Service
+    # 2. Customer Service
     search_customer,
     get_customer_detail,
 
-    # Branch Service
+    # 5. Branch Service
     get_branch_list,
     get_branch_detail,
 
-    # Order Service
+    # 6. Inventory Service
+    check_stock_availability,
+
+    # 7. Order Service
     get_order_list,
     get_order_detail,
 
-    # Payment Service
+    # 8. Promotion Service
+    get_all_promotions,
+    get_promotion_detail,
+
+    # 9. Payment Service
     get_payment_detail,
 
-    # Warranty Service
+    # 10. Warranty Service
     get_warranty_detail,
 ]
 
@@ -202,7 +213,5 @@ builder.add_conditional_edges(
 
 builder.add_edge("tools", "llm")
 
-
 # 6. COMPILE GRAPH
-
 admin_information_agent = builder.compile()

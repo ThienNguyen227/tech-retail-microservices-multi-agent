@@ -21,6 +21,7 @@ import { PromotionSchedulerModule } from './admin_session/scheduler/promotion_sc
 // MULTI-AGENT
 import { MultiAgentCouponModule } from './customer_session/multi_agent/coupon/coupon.module';
 import { MultiAgentPromotionModule } from './customer_session/multi_agent/promotion/promotion.module';
+import { MultiAgentAdminPromotionModule } from './admin_session/multi_agent/promotion/promotion.module';
 
 @Module({
   imports: [
@@ -47,6 +48,8 @@ import { MultiAgentPromotionModule } from './customer_session/multi_agent/promot
     // MULTI-AGENT
     MultiAgentCouponModule,
     MultiAgentPromotionModule,
+    MultiAgentAdminPromotionModule,
+    
 
 
   ],

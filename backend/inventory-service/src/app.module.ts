@@ -12,6 +12,7 @@ import { ReportModule } from './admin_session/report/report.module';
 
 // MULTI-AGENT
 import { MultiAgentCheckStockAvailabilityModule } from './customer_session/multi_agent/check_stock_availability/check_stock_availability.module'; 
+import { MultiAgentAdminStockModule } from './admin_session/multi_agent/stock/stock.module';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { MultiAgentCheckStockAvailabilityModule } from './customer_session/multi
 
     // MULTI-AGENT
     MultiAgentCheckStockAvailabilityModule,
+    MultiAgentAdminStockModule,
   ],
   controllers: [],
   providers: [],
