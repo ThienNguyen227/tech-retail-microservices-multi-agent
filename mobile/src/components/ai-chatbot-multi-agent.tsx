@@ -3,7 +3,7 @@ import { isAxiosError } from 'axios';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
   Bot, Check, MapPin, Menu, MessageCircle, Mic, Package, Pencil, Plus, RefreshCw, Send,
-  ShoppingBag, ShoppingCart, Store, Trash2, TriangleAlert, Truck, Wallet, X,
+  ShieldCheck, ShoppingBag, ShoppingCart, Store, Trash2, TriangleAlert, Truck, Wallet, X,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
@@ -859,15 +859,12 @@ function ChatPanel({ loggedIn, visible, onClose }: { loggedIn: boolean; visible:
                     <ProcessingLabel label={processingLabel} color="#134e4a" className="text-sm" />
                   </View>
                 )}
-                {approvals.map((approval) => (
-                  <ApprovalCard key={approval.interrupt_id} approval={approval} disabled={!canResolve}
-                    selected={decisions[approval.interrupt_id]}
-                    onDecision={(value) => approvals.length === 1 ? resolveApprovals({ [approval.interrupt_id]: value })
-                      : setDecisions((previous) => ({ ...previous, [approval.interrupt_id]: value }))} />
-                ))}
-                {approvals.length > 1 && <ChatButton label="Gửi các quyết định" primary
-                  disabled={!canResolve || approvals.some((item) => typeof decisions[item.interrupt_id] !== 'boolean')}
-                  onPress={() => resolveApprovals(decisions)} />}
+                {approvals.length > 0 && (
+                  <ApprovalPanel approvals={approvals} decisions={decisions} disabled={!canResolve}
+                    onDecision={(id, value) => approvals.length === 1 ? resolveApprovals({ [id]: value })
+                      : setDecisions((previous) => ({ ...previous, [id]: value }))}
+                    onSubmit={() => resolveApprovals(decisions)} />
+                )}
                 {(messageError || activeHistory?.status === 'INCOMPLETE') && (
                   <View className="gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3">
                     <Text accessibilityRole="alert" className="text-sm text-amber-900">
@@ -1045,8 +1042,17 @@ function MessageBubble({ message }: { message: ConversationMessage }) {
     <View className={`max-w-[88%] rounded-2xl px-4 py-3 ${user ? 'self-end rounded-br-sm bg-[#087f8c]' : 'self-start rounded-bl-sm border border-slate-100 bg-white'}`}>
       {user ? (
         <Text className="text-base leading-5 text-white">{message.content}</Text>
-      ) : cancel ? <CancelOrderConfirmation data={cancel} /> : cart ? (
-        <CartConfirmation action={cart.action} data={cart.data} />
+      ) : cancel ? (
+        <View className="gap-2">
+          <Text className="font-semibold text-slate-900">Yêu cầu hủy đơn hàng</Text>
+          <OrderInfoRow label="Mã đơn hàng" value={orderText(cancel.order_code)} />
+          <OrderInfoRow label="Tổng giá trị" value={orderMoney(cancel.order_total_amount)} />
+        </View>
+      ) : cart ? (
+        <View className="gap-2">
+          <Text className="font-semibold text-slate-900">Yêu cầu {cartApprovalUI[cart.action].title.toLocaleLowerCase('vi-VN')}</Text>
+          <CartConfirmation action={cart.action} data={cart.data} historical />
+        </View>
       ) : (
         <MarkdownMessage user={false} content={isRawOrderConfirmation(message)
           ? 'Thông tin đơn hàng đã được gửi để bạn kiểm tra và xác nhận.' : message.content} />
@@ -1058,43 +1064,98 @@ function MessageBubble({ message }: { message: ConversationMessage }) {
 
 // ==================== APPROVAL CARDS ====================
 
-function ApprovalCard({ approval, selected, disabled, onDecision }: {
-  approval: Approval; selected?: boolean; disabled: boolean; onDecision: (value: boolean) => void;
+function ApprovalPanel({ approvals, decisions, disabled, onDecision, onSubmit }: {
+  approvals: Approval[];
+  decisions: Record<string, boolean>;
+  disabled: boolean;
+  onDecision: (id: string, value: boolean) => void;
+  onSubmit: () => void;
 }) {
-  const action = approval.action;
-  const destructive = isDestructiveApproval(action) || action === 'delete_customer_address';
-  const title = approvalActionLabels[action] ?? 'thao tác';
+  const singleAction = approvals.length === 1 ? approvals[0].action : '';
+  const singleOrder = singleAction === 'create_order';
+  const singleCancel = singleAction === 'cancel_order';
+  const singleCart = isCartApprovalAction(singleAction) ? cartApprovalUI[singleAction] : null;
+  const destructive = isDestructiveApproval(singleAction);
+  const HeaderIcon = singleCart?.icon ?? (singleOrder ? ShoppingBag : singleCancel ? X : ShieldCheck);
+  const title = singleOrder || singleCancel ? `Xác nhận ${approvalActionLabels[singleAction]}`
+    : singleCart ? `Xác nhận ${singleCart.title.toLocaleLowerCase('vi-VN')}` : 'Xác nhận thao tác';
 
   return (
     <View className={`gap-3 rounded-2xl border bg-white p-3 ${destructive ? 'border-rose-200' : 'border-teal-200'}`}>
-      {action === 'create_order' ? (
-        <View className="flex-row items-center gap-2.5">
-          <View className="h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-teal-50">
-            <ShoppingBag size={20} color="#0f766e" />
-          </View>
-          <View className="flex-1">
-            <Text accessibilityRole="header" className="font-semibold text-slate-900">Xác nhận đặt hàng</Text>
-            <Text className="mt-0.5 text-xs text-slate-500">Vui lòng kiểm tra thông tin trước khi xác nhận.</Text>
-          </View>
+      <View className="flex-row items-center gap-2.5">
+        <View className={`h-9 w-9 shrink-0 items-center justify-center rounded-xl ${destructive ? 'bg-rose-50' : 'bg-teal-50'}`}>
+          <HeaderIcon size={20} color={destructive ? '#dc2626' : '#0f766e'} />
         </View>
-      ) : <Text accessibilityRole="header" className="font-bold text-slate-900">Xác nhận {title}</Text>}
+        <View className="min-w-0 flex-1">
+          <Text accessibilityRole="header" className="text-sm font-semibold text-slate-900">{title}</Text>
+          <Text className="mt-0.5 text-xs text-slate-500">Vui lòng kiểm tra thông tin trước khi xác nhận.</Text>
+        </View>
+      </View>
+      {approvals.map((approval) => (
+        <ApprovalCard key={approval.interrupt_id} approval={approval}
+          hasOwnHeading={!(singleOrder || singleCancel || singleCart)} disabled={disabled}
+          selected={approvals.length > 1 ? decisions[approval.interrupt_id] : undefined}
+          onDecision={(value) => onDecision(approval.interrupt_id, value)} />
+      ))}
+      {approvals.length > 1 && (
+        <ChatButton label="Gửi các quyết định" primary onPress={onSubmit}
+          disabled={disabled || approvals.some((approval) => typeof decisions[approval.interrupt_id] !== 'boolean')} />
+      )}
+    </View>
+  );
+}
+
+function ApprovalCard({ approval, hasOwnHeading, selected, disabled, onDecision }: {
+  approval: Approval;
+  hasOwnHeading: boolean;
+  selected?: boolean;
+  disabled: boolean;
+  onDecision: (value: boolean) => void;
+}) {
+  const action = approval.action;
+  const destructive = isDestructiveApproval(action);
+  const orderAction = action === 'create_order' || action === 'cancel_order';
+
+  return (
+    <View className={`gap-3 ${hasOwnHeading ? 'rounded-xl border border-slate-200 p-3' : ''}`}>
+      {orderAction && hasOwnHeading && (
+        <Text className="text-sm font-semibold text-slate-800">Xác nhận {approvalActionLabels[action]}</Text>
+      )}
       {action === 'create_order' ? <OrderConfirmation data={approval.data} /> :
         action === 'cancel_order' ? <CancelOrderConfirmation data={approval.data} /> :
           isCartApprovalAction(action) ? <CartConfirmation action={action} data={approval.data} /> : (
             <>
-              <Text className="text-sm leading-5 text-slate-600">{approval.message}</Text>
-              <View className="gap-2 rounded-xl bg-slate-50 p-3">
-                {Object.entries(approval.data).map(([key, value]) => (
-                  <InfoRow key={key} label={approvalFieldLabels[key] ?? key} value={formatApprovalValue(key, value)} />
+              <Text className="text-sm font-semibold text-slate-800">{approval.message}</Text>
+              <View className="rounded-xl bg-slate-50 px-3">
+                {Object.entries(approval.data).map(([key, value], index) => (
+                  <View key={key} className={`py-2.5 ${index > 0 ? 'border-t border-slate-200' : ''}`}>
+                    <InfoRow label={approvalFieldLabels[key] ?? key} value={formatApprovalValue(key, value)} />
+                  </View>
                 ))}
               </View>
             </>
           )}
       <View className="flex-row flex-wrap justify-end gap-2">
-        <ChatButton label={approvalButtonLabel(action, false)} icon={X} disabled={disabled}
-          selected={selected === undefined ? undefined : selected === false} onPress={() => onDecision(false)} />
-        <ChatButton label={approvalButtonLabel(action, true)} icon={Check} primary danger={destructive} disabled={disabled}
-          selected={selected === undefined ? undefined : selected === true} onPress={() => onDecision(true)} />
+        {[false, true].map((approved) => {
+          const Icon = approved ? (action === 'cancel_order' ? X : destructive ? Trash2 : Check)
+            : destructive ? ShieldCheck : X;
+          const chosen = selected === undefined ? undefined : selected === approved;
+          const danger = approved && destructive;
+          const variant = approved ? (danger ? 'border-red-600 bg-red-600' : 'border-teal-700 bg-teal-700')
+            : 'border-slate-300 bg-white';
+
+          return (
+            <Pressable key={String(approved)} accessibilityRole="button"
+              accessibilityState={{ disabled, selected: chosen }} disabled={disabled} onPress={() => onDecision(approved)}
+              className={`min-h-11 shrink flex-row items-center justify-center gap-2 rounded-xl border px-3 py-2.5 ${variant} ${disabled ? 'opacity-40' : ''}`}
+              style={chosen ? { boxShadow: `0 0 0 2px white, 0 0 0 4px ${danger ? '#ef4444' : '#14b8a6'}` } : undefined}>
+              <Icon size={16} color={approved ? '#fff' : '#475569'} />
+              <Text className={`shrink text-center text-sm font-semibold ${approved ? 'text-white' : 'text-slate-600'}`}>
+                {approvalButtonLabel(action, approved)}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
     </View>
   );
@@ -1102,27 +1163,117 @@ function ApprovalCard({ approval, selected, disabled, onDecision }: {
 
 function CancelOrderConfirmation({ data }: { data: Record<string, unknown> }) {
   return (
-    <View className="gap-2 rounded-xl bg-rose-50 p-3">
-      <InfoRow label="Mã đơn hàng" value={orderText(data.order_code)} />
-      <InfoRow label="Tổng giá trị" value={orderMoney(data.order_total_amount)} />
+    <View className="gap-3">
+      <View className="flex-row items-start gap-3 rounded-xl border border-red-100 bg-red-50/70 p-3">
+        <View className="h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-red-100 bg-white">
+          <TriangleAlert size={20} color="#dc2626" />
+        </View>
+        <View className="min-w-0 flex-1">
+          <Text className="text-sm font-semibold text-slate-900">Bạn có muốn hủy đơn hàng này?</Text>
+          <Text className="mt-1 text-xs leading-5 text-slate-600">
+            Kiểm tra mã đơn hàng và tổng giá trị trước khi xác nhận. Chọn giữ đơn hàng nếu bạn không muốn hủy.
+          </Text>
+        </View>
+      </View>
+      <View className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <View className="flex-row items-center gap-2 border-b border-slate-100 bg-slate-50 px-3 py-2.5">
+          <ShoppingBag size={16} color="#64748b" />
+          <Text className="flex-1 text-xs font-semibold text-slate-800">Thông tin đơn hàng</Text>
+        </View>
+        <View className="gap-3 p-3">
+          <OrderInfoRow label="Mã đơn hàng" value={orderText(data.order_code)} />
+          <View className="flex-row flex-wrap items-baseline justify-between gap-2 border-t border-slate-100 pt-3">
+            <Text className="text-xs font-medium text-slate-600">Tổng giá trị đơn hàng</Text>
+            <Text className="shrink text-lg font-bold tabular-nums text-slate-900">{orderMoney(data.order_total_amount)}</Text>
+          </View>
+        </View>
+      </View>
     </View>
   );
 }
 
-function CartConfirmation({ action, data }: { action: CartApprovalAction; data: Record<string, unknown> }) {
+function CartConfirmation({ action, data, historical = false }: {
+  action: CartApprovalAction;
+  data: Record<string, unknown>;
+  historical?: boolean;
+}) {
   const config = cartApprovalUI[action];
   const Icon = config.icon;
+  const productName = orderText(data.product_name);
+  const sku = orderText(data.sku);
+  const quantity = cartQuantity(data.quantity);
+  const adding = action === 'add_cart_item';
+  const updating = action === 'update_cart_quantity';
+  const clearing = action === 'clear_cart';
+  const fields: readonly string[] = config.fields;
+  const incomplete = (!clearing && !sku) || ((adding || updating) && quantity === null)
+    || (adding && (!productName || orderNumber(data.price) === null || orderNumber(data.total_price) === null));
+  const extraFields = Object.entries(data).filter(([key]) => !fields.includes(key) && key !== 'product_name');
+
   return (
-    <View className={`gap-2 rounded-xl p-3 ${config.destructive ? 'bg-rose-50' : 'bg-teal-50'}`}>
-      <View className="flex-row items-center gap-2">
-        <Icon size={17} color={config.destructive ? '#be123c' : '#0f766e'} />
-        <Text className="flex-1 font-semibold text-slate-800">{config.title}</Text>
-      </View>
-      <Text className="text-xs leading-5 text-slate-600">{config.description}</Text>
-      {Object.entries(data).map(([key, value]) => (
-        <InfoRow key={key} label={approvalFieldLabels[key] ?? key} value={formatApprovalValue(key, value)} />
-      ))}
-      {action === 'add_cart_item' && <Text className="text-xs text-slate-600">Giá gốc trước khuyến mãi và coupon.</Text>}
+    <View className="gap-3">
+      {(!historical || clearing) && (
+        <View className={`flex-row items-start gap-3 rounded-xl border p-3 ${config.destructive ? 'border-red-100 bg-red-50/60' : 'border-teal-100 bg-teal-50/50'}`}>
+          <View className={`h-10 w-10 shrink-0 items-center justify-center rounded-xl border bg-white ${config.destructive ? 'border-red-100' : 'border-teal-100'}`}>
+            <Icon size={20} color={config.destructive ? '#dc2626' : '#0f766e'} />
+          </View>
+          <View className="min-w-0 flex-1">
+            <Text className="text-sm font-semibold text-slate-900">{clearing ? 'Toàn bộ sản phẩm trong giỏ hàng' : config.title}</Text>
+            <Text className="mt-1 text-xs leading-5 text-slate-600">
+              {historical && clearing ? 'Phạm vi yêu cầu: toàn bộ giỏ hàng.' : config.description}
+            </Text>
+          </View>
+        </View>
+      )}
+      {!clearing && (
+        <View className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+          <View className="flex-row items-start gap-3 p-3">
+            <View className="h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-slate-100">
+              <Package size={21} color="#475569" />
+            </View>
+            <View className="min-w-0 flex-1">
+              <Text className="text-sm font-semibold leading-5 text-slate-900">{productName || 'Sản phẩm trong giỏ hàng'}</Text>
+              <Text className="mt-1 text-[10px] font-medium uppercase tracking-wide text-slate-500">Mã phiên bản (SKU)</Text>
+              <Text className="mt-0.5 text-xs leading-5 text-slate-700">{sku || 'Chưa có thông tin'}</Text>
+            </View>
+          </View>
+          {(adding || updating) && (
+            <View className="gap-3 border-t border-slate-100 px-3 py-3">
+              <View className="flex-row flex-wrap items-center justify-between gap-2">
+                <Text className="text-xs font-medium text-slate-600">{adding ? 'Số lượng thêm' : 'Số lượng mới'}</Text>
+                <Text className="rounded-lg bg-teal-50 px-3 py-1.5 text-sm font-bold tabular-nums text-teal-800">
+                  {quantity === null ? 'Chưa xác định' : `${quantity} sản phẩm`}
+                </Text>
+              </View>
+              {adding && <OrderInfoRow label="Đơn giá" value={orderMoney(data.price)} />}
+            </View>
+          )}
+          {adding && (
+            <View className="border-t border-teal-100 bg-teal-50/50 px-3 py-3">
+              <View className="flex-row flex-wrap items-baseline justify-between gap-2">
+                <Text className="text-xs font-semibold text-slate-700">Thành tiền sản phẩm thêm</Text>
+                <Text className="shrink text-lg font-bold tabular-nums text-teal-800">{orderMoney(data.total_price)}</Text>
+              </View>
+              <Text className="mt-1 text-[11px] leading-4 text-slate-500">Theo giá gốc, chưa áp dụng khuyến mãi hoặc coupon.</Text>
+            </View>
+          )}
+        </View>
+      )}
+      {extraFields.length > 0 && (
+        <View className="gap-2 rounded-xl border border-slate-200 bg-white p-3">
+          {extraFields.map(([key, value]) => (
+            <OrderInfoRow key={key} label={approvalFieldLabels[key] ?? key} value={formatApprovalValue(key, value)} />
+          ))}
+        </View>
+      )}
+      {incomplete && (
+        <View className="flex-row items-start gap-2 rounded-lg bg-amber-50 p-2.5">
+          <TriangleAlert size={15} color="#92400e" />
+          <Text accessibilityRole="alert" className="flex-1 text-xs leading-5 text-amber-800">
+            Thông tin sản phẩm chưa đầy đủ. Hãy kiểm tra lại.
+          </Text>
+        </View>
+      )}
     </View>
   );
 }
@@ -1272,15 +1423,14 @@ function InfoRow({ label, value }: { label: string; value?: string }) {
   </View>;
 }
 
-function ChatButton({ label, onPress, icon: Icon, disabled, primary, danger, selected }: {
+function ChatButton({ label, onPress, icon: Icon, disabled, primary, danger }: {
   label: string; onPress: () => void; icon?: typeof Plus;
-  disabled?: boolean; primary?: boolean; danger?: boolean; selected?: boolean;
+  disabled?: boolean; primary?: boolean; danger?: boolean;
 }) {
-  const filled = selected ?? primary;
-  const color = filled ? '#ffffff' : danger ? '#be123c' : '#0f766e';
-  const background = filled ? danger ? 'border-rose-700 bg-rose-700' : 'border-teal-700 bg-teal-700' : 'border-slate-200 bg-white';
+  const color = primary ? '#ffffff' : danger ? '#be123c' : '#0f766e';
+  const background = primary ? danger ? 'border-rose-700 bg-rose-700' : 'border-teal-700 bg-teal-700' : 'border-slate-200 bg-white';
   return (
-    <Pressable accessibilityRole="button" accessibilityState={{ disabled, selected }} disabled={disabled} onPress={onPress}
+    <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
       className={`min-h-11 shrink flex-row items-center justify-center gap-1.5 rounded-xl border px-3 py-2 ${background} ${disabled ? 'opacity-50' : ''}`}>
       {Icon && <Icon size={16} color={color} />}
       <Text style={{ color }} className="shrink text-center text-sm font-semibold">{label}</Text>
