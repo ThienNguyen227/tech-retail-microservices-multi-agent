@@ -12,18 +12,39 @@ export class RedisService implements OnModuleDestroy {
   //   });
   // }
 
+  // constructor() {
+  //   this.redis = new Redis({
+  //     host: process.env.REDIS_HOST,
+  //     port: Number(process.env.REDIS_PORT),
+
+  //     // Không tự động kết nối lại khi Redis bị ngắt
+  //     retryStrategy: () => null,
+  //   });
+
+  //   // Xử lý lỗi kết nối, không in lỗi mặc định
+  //   this.redis.on('error', () => {
+  //     console.log('Không thể kết nối đến Redis');
+  //   });
+  // }
   constructor() {
     this.redis = new Redis({
       host: process.env.REDIS_HOST,
       port: Number(process.env.REDIS_PORT),
 
-      // Không tự động kết nối lại khi Redis bị ngắt
-      retryStrategy: () => null,
+      // Kết nối lại sau mỗi 5 giây
+      retryStrategy: () => 5000,
     });
 
-    // Xử lý lỗi kết nối, không in lỗi mặc định
-    this.redis.on('error', () => {
-      console.log('Không thể kết nối đến Redis');
+    this.redis.on('error', (error) => {
+      console.error('Redis connection error:', error.message);
+    });
+
+    this.redis.on('ready', () => {
+      console.log('Redis connected successfully');
+    });
+
+    this.redis.on('reconnecting', () => {
+      console.log('Redis will reconnect in 5 seconds...');
     });
   }
 
