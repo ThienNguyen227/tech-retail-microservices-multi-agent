@@ -4,7 +4,7 @@ import { useState } from 'react';
 import CustomerHeader from '@/components/customer-header';
 import CustomerBottom from '@/components/customer-bottom';
 import { CustomerToastProvider } from '@/components/customer-toast';
-import AIChatbotMultiAgent from '@/components/ai-chatbot-multi-agent';
+import AIChatbox from '@/components/ai-chatbox';
 import { ProductCompareProvider } from '@/components/product-compare-provider';
 import { StoreScrollToTopProvider } from '@/components/store-scroll-to-top';
 
@@ -23,7 +23,7 @@ export default function StoreLayout() {
               }
             />
           </CustomerHeader>
-          <AIChatbotMultiAgent bottomOffset={bottomHeight} />
+          <AIChatbox bottomOffset={bottomHeight} />
         </StoreScrollToTopProvider>
       </ProductCompareProvider>
     </CustomerToastProvider>
