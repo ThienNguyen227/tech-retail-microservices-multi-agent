@@ -39,7 +39,7 @@ import { getStoredUser } from '@/lib/storage/secure_storage';
 
 const AI_PRODUCT_URL = `${AI_SERVICE_URL}/product`;
 const AI_CONVERSATION_URL = `${AI_SERVICE_URL}/conversations`;
-const AI_SEND_TIMEOUT_MS = 30_000;
+const AI_SEND_TIMEOUT_MS = 180_000;
 const AI_HISTORY_CHECK_DELAYS_MS = [0, 1_000, 2_500];
 
 
@@ -1096,10 +1096,10 @@ export default function AIChatbox({ bottomOffset = 0 }: { bottomOffset?: number 
                     {activeConversation?.messages.length ? activeConversation.messages.map((message) => (
                       <View
                         key={message.id}
-                        className={`max-w-[88%] rounded-2xl px-4 py-3 ${
+                        className={`rounded-2xl px-4 py-3 ${
                           message.role === 'user'
-                            ? 'self-end rounded-br-sm bg-[#087f8c]'
-                            : 'self-start rounded-bl-sm border border-slate-100 bg-white'
+                            ? 'max-w-[88%] self-end rounded-br-sm bg-[#087f8c]'
+                            : 'w-[88%] self-start rounded-bl-sm border border-slate-100 bg-white'
                         }`}
                       >
                         <MarkdownMessage
