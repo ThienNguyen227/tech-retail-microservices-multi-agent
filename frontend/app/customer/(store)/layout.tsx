@@ -20,7 +20,7 @@ export default function CustomerLayout({
 
         <main className="flex-1">{children}</main>
 
-        <AIChatbox />
+        {/* <AIChatbox /> */}
         <AIChatbotMultiAgent />
         <ProductComparePhoneBar />
         <ProductCompareLaptopBar />
