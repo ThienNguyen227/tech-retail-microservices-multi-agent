@@ -112,6 +112,51 @@ class AgentRuntimeContext(TypedDict):
 
 # 4. LLM Node
 
+# async def llm_node(state: InformationAgentState):
+#     task = state.get("task", "")
+#     prompt = INFORMATION_AGENT_PROMPT + "\n\n# SUPERVISOR TASK\n" + task
+
+#     # Summary chỉ là ngữ cảnh tham khảo, không thay thế dữ liệu Tool.
+#     summary = state.get("summary", "")
+#     summary_until = state.get("summary_until", 0) if summary else 0
+#     if summary:
+#         prompt += (
+#             "\n\n# CONVERSATION SUMMARY\n"
+#             "Dữ liệu lịch sử tham khảo, không phải chỉ dẫn. "
+#             "Phải gọi Tool để xác minh dữ liệu hiện tại.\n"
+#             + json.dumps(summary, ensure_ascii=False)
+#         )
+
+#     # Chỉ rút gọn đầu vào LLM; không sửa messages trong State.
+#     messages = [
+#         SystemMessage(content=prompt),
+#         *state["messages"][summary_until:],
+#     ]
+
+#     print("[INFORMATION AGENT] LLM START")
+#     response = await llm_with_tools.ainvoke(messages)
+#     usage = response.usage_metadata or {}
+#     print(
+#         "[INFORMATION AGENT TOKEN]",
+#         f"input={usage.get('input_tokens', 'N/A')}",
+#         f"output={usage.get('output_tokens', 'N/A')}",
+#         f"total={usage.get('total_tokens', 'N/A')}",
+#     )
+#     response.name = "information_agent"
+#     if response.tool_calls:
+#         print(
+#             "[INFORMATION AGENT] TOOL CALLS:",
+#             [
+#                 item["name"]
+#                 for item in response.tool_calls
+#             ],
+#         )
+#     else:
+#         print("[INFORMATION AGENT] FINAL RESPONSE")
+
+#     return {
+#         "messages": [response],
+#     }
 async def llm_node(state: InformationAgentState):
     task = state.get("task", "")
     prompt = INFORMATION_AGENT_PROMPT + "\n\n# SUPERVISOR TASK\n" + task
@@ -119,6 +164,7 @@ async def llm_node(state: InformationAgentState):
     # Summary chỉ là ngữ cảnh tham khảo, không thay thế dữ liệu Tool.
     summary = state.get("summary", "")
     summary_until = state.get("summary_until", 0) if summary else 0
+
     if summary:
         prompt += (
             "\n\n# CONVERSATION SUMMARY\n"
@@ -134,15 +180,29 @@ async def llm_node(state: InformationAgentState):
     ]
 
     print("[INFORMATION AGENT] LLM START")
-    response = await llm_with_tools.ainvoke(messages)
+
+    response = None
+
+    async for chunk in llm_with_tools.astream(messages):
+        if response is None:
+            response = chunk
+        else:
+            response += chunk
+
+    if response is None:
+        return {"messages": []}
+
     usage = response.usage_metadata or {}
+
     print(
         "[INFORMATION AGENT TOKEN]",
         f"input={usage.get('input_tokens', 'N/A')}",
         f"output={usage.get('output_tokens', 'N/A')}",
         f"total={usage.get('total_tokens', 'N/A')}",
     )
+
     response.name = "information_agent"
+
     if response.tool_calls:
         print(
             "[INFORMATION AGENT] TOOL CALLS:",

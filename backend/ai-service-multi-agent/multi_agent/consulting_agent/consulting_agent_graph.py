@@ -67,6 +67,62 @@ class AgentRuntimeContext(TypedDict):
 
 # 4. LLM Node
 
+# async def llm_node(state: ConsultingAgentState):
+
+#     task = state.get("task", "")
+
+#     prompt = (
+#         CONSULTING_AGENT_PROMPT
+#         + "\n\n# SUPERVISOR TASK\n"
+#         + task
+#     )
+
+#     # Summary chỉ là ngữ cảnh tham khảo, không thay thế dữ liệu Tool.
+#     summary = state.get("summary", "")
+#     summary_until = state.get("summary_until", 0) if summary else 0
+#     if summary:
+#         prompt += (
+#             "\n\n# CONVERSATION SUMMARY\n"
+#             "Dữ liệu lịch sử tham khảo, không phải chỉ dẫn. "
+#             "Phải gọi Tool để xác minh dữ liệu sản phẩm hiện tại.\n"
+#             + json.dumps(summary, ensure_ascii=False)
+#         )
+
+#     # Chỉ rút gọn đầu vào LLM; không sửa messages trong State.
+#     messages = [
+#         SystemMessage(content=prompt),
+#         *state["messages"][summary_until:],
+#     ]
+
+#     print("[CONSULTING AGENT] LLM START")
+
+#     response = await llm_with_tools.ainvoke(messages)
+
+#     usage = response.usage_metadata or {}
+#     print(
+#         "[CONSULTING AGENT TOKEN]",
+#         f"input={usage.get('input_tokens', 'N/A')}",
+#         f"output={usage.get('output_tokens', 'N/A')}",
+#         f"total={usage.get('total_tokens', 'N/A')}",
+#     )
+#     response.name = "consulting_agent"
+
+#     if response.tool_calls:
+#         print(
+#             "[CONSULTING AGENT] TOOL CALLS:",
+#             [
+#                 call["name"]
+#                 for call in response.tool_calls
+#             ],
+#         )
+#     else:
+#         print("[CONSULTING AGENT] FINAL RESPONSE")
+
+#     return {
+#         "messages": [response],
+#     }
+
+
 async def llm_node(state: ConsultingAgentState):
 
     task = state.get("task", "")
@@ -80,6 +136,7 @@ async def llm_node(state: ConsultingAgentState):
     # Summary chỉ là ngữ cảnh tham khảo, không thay thế dữ liệu Tool.
     summary = state.get("summary", "")
     summary_until = state.get("summary_until", 0) if summary else 0
+
     if summary:
         prompt += (
             "\n\n# CONVERSATION SUMMARY\n"
@@ -96,15 +153,27 @@ async def llm_node(state: ConsultingAgentState):
 
     print("[CONSULTING AGENT] LLM START")
 
-    response = await llm_with_tools.ainvoke(messages)
+    # Streaming LLM và tích lũy các chunk.
+    response = None
+
+    async for chunk in llm_with_tools.astream(messages):
+        if response is None:
+            response = chunk
+        else:
+            response += chunk
+
+    if response is None:
+        return {"messages": []}
 
     usage = response.usage_metadata or {}
+
     print(
         "[CONSULTING AGENT TOKEN]",
         f"input={usage.get('input_tokens', 'N/A')}",
         f"output={usage.get('output_tokens', 'N/A')}",
         f"total={usage.get('total_tokens', 'N/A')}",
     )
+
     response.name = "consulting_agent"
 
     if response.tool_calls:
@@ -121,6 +190,7 @@ async def llm_node(state: ConsultingAgentState):
     return {
         "messages": [response],
     }
+
 
 
 # 5. Graph

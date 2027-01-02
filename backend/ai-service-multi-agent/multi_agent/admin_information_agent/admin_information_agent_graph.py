@@ -158,7 +158,14 @@ async def llm_node(state: AdminInformationAgentState):
     # Invoke LLM
     print("[ADMIN INFORMATION AGENT] LLM START")
 
-    response = await llm_with_tools.ainvoke(messages)
+    # response = await llm_with_tools.ainvoke(messages)
+    response = None
+
+    async for chunk in llm_with_tools.astream(messages):
+        response = chunk if response is None else response + chunk
+
+    if response is None:
+        return {"messages": []}
 
     # Token Usage
     usage = response.usage_metadata or {}
