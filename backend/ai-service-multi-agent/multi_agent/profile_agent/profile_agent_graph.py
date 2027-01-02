@@ -301,10 +301,26 @@ async def llm_node(state: ProfileAgentState):
 
     # 5. Gọi LLM
     # Chỉ rút gọn đầu vào LLM; giữ nguyên messages trong State.
-    response = await llm_with_tools.ainvoke([
+    # response = await llm_with_tools.ainvoke([
+    #     SystemMessage(content=prompt),
+    #     *messages[summary_until:],
+    # ])
+    llm_messages = [
         SystemMessage(content=prompt),
         *messages[summary_until:],
-    ])
+    ]
+
+    response = None
+
+    async for chunk in llm_with_tools.astream(llm_messages):
+        if response is None:
+            response = chunk
+        else:
+            response += chunk
+
+    if response is None:
+        return {"messages": []}
+
 
     usage = response.usage_metadata or {}
     print(

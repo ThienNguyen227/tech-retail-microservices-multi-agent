@@ -768,11 +768,38 @@ async def llm_node(state: ShoppingAgentState):
     allowed_names = {t.name for t in tools}
     blocked_order_execute = False
     for attempt in range(3):
-        response = await llm_with_tools.ainvoke([
+        # response = await llm_with_tools.ainvoke([
+        #     SystemMessage(content=prompt + feedback),
+        #     *recent_messages,
+        # ])
+        # usage = response.usage_metadata or {}
+        # print(
+        #     "[SHOPPING AGENT TOKEN]",
+        #     f"attempt={attempt + 1}",
+        #     f"input={usage.get('input_tokens', 'N/A')}",
+        #     f"output={usage.get('output_tokens', 'N/A')}",
+        #     f"total={usage.get('total_tokens', 'N/A')}",
+        # )
+        # response.name = "shopping_agent"
+        llm_messages = [
             SystemMessage(content=prompt + feedback),
             *recent_messages,
-        ])
+        ]
+
+        response = None
+
+        async for chunk in llm_with_tools.astream(llm_messages):
+            if response is None:
+                response = chunk
+            else:
+                response += chunk
+
+        if response is None:
+            feedback = "\nLLM không trả về kết quả. Hãy thử lại."
+            continue
+
         usage = response.usage_metadata or {}
+
         print(
             "[SHOPPING AGENT TOKEN]",
             f"attempt={attempt + 1}",
@@ -780,6 +807,7 @@ async def llm_node(state: ShoppingAgentState):
             f"output={usage.get('output_tokens', 'N/A')}",
             f"total={usage.get('total_tokens', 'N/A')}",
         )
+
         response.name = "shopping_agent"
         calls = list(response.tool_calls)
         _log_tool_calls("LLM TOOL CALLS", calls)

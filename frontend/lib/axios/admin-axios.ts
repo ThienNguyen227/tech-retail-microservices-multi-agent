@@ -38,7 +38,7 @@ adminAxios.interceptors.request.use((config) => {
 // Chia sẻ một lần refresh giữa các request đồng thời
 let refreshPromise: Promise<string> | null = null;
 
-async function refreshAdminToken(): Promise<string> {
+export async function refreshAdminToken(): Promise<string> {
   if (!refreshPromise) {
     refreshPromise = (async () => {
       const sessionId = sessionStorage.getItem("adminSessionId");
